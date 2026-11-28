@@ -39,7 +39,8 @@ En "Ventas y reportes" ahora hay un panel **Resumen financiero** que resta los g
 - El historial se ordena por fecha; solo se puede editar la descripción y los aportes anulados permanecen tachados, pero no se incluyen en los cálculos.
 - El resumen suma aportes de hoy y del mes por fecha, y muestra el total con inversión. También presenta total vigente por socio y su porcentaje de participación.
 - El PDF conserva las filas de inversión en el resumen y permite incluir u omitir el detalle de aportes.
-- Esta colección nueva se almacena en `localStorage` como `vv_aportes_inversion`; las fechas se guardan como milisegundos desde epoch y los cambios se actualizan en otras pestañas del mismo navegador. No se sincroniza con Firestore ni entre dispositivos y no usa Firebase Authentication ni reglas de Firestore.
+- Los aportes se guardan en la subcolección `volcano_vibes/admin/aportes_inversion` y se escuchan en tiempo real. La copia `vv_aportes_inversion` de `localStorage` se conserva como caché y respaldo: al conectar, los registros locales que aún no estén en Firestore se copian sin sobrescribir documentos existentes ni eliminar datos. La UI avisa si Firestore rechaza o no confirma la sincronización.
+- Las fechas se serializan como `Timestamp` en Firestore y el ID del documento es el ID estable del aporte. Esta función no agrega autenticación, roles ni reglas de Firestore; las reglas ya configuradas deben permitir leer, crear y actualizar los documentos de la subcolección.
 
 ## Inicio de sesión (usuario y contraseña)
 El login solo se pide una vez, al entrar por `index.html` (Punto de venta) — de ahí en adelante puedes moverte a Gastos y a Ventas y reportes sin que te lo vuelvan a pedir.

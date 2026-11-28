@@ -112,9 +112,13 @@
     <div class="panel__head investment-panel__head">
       <div>
         <h2>Aportes de inversión</h2>
-        <p>Registro local de aportes, total por socio y participación sobre el monto no anulado.</p>
+        <p>Registro de aportes, total por socio y participación sobre el monto no anulado.</p>
       </div>
       <button type="button" class="btn btn--charge" id="btnNewInvestment">+ Nuevo aporte</button>
+    </div>
+    <div class="investment-sync-status" id="investmentSyncStatus" data-state="connecting" role="status" aria-live="polite">
+      <span id="investmentSyncText">Conectando los aportes con Firestore…</span>
+      <button type="button" id="retryInvestmentSync" hidden>Reintentar sincronización</button>
     </div>
     <div class="investment-totals">
       <div class="stat stat--lime">

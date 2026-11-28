@@ -866,6 +866,31 @@ td.money{ color: var(--gold); font-weight: 700; }
   align-items: start;
   margin-bottom: 20px;
 }
+.investment-sync-status{
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 9px 12px;
+  margin: -4px 0 16px;
+  background: var(--bg-panel-2);
+  color: var(--text-dim);
+  font-size: 12px;
+}
+.investment-sync-status[data-state="loaded"]{ color: var(--lime); }
+.investment-sync-status[data-state="error"],
+.investment-sync-status[data-state="local-only"]{ color: #ff8d8d; }
+.investment-sync-status button{
+  border: 1px solid currentColor;
+  border-radius: 6px;
+  padding: 5px 8px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
 .investment-panel .stat{ min-height: 102px; }
 .investment-history__description{
   min-width: 180px;

@@ -224,6 +224,9 @@ window.VV = (function(){
   let cloudRemoteExists = false;
   let cloudState = null;
   let cloudUnsubscribe = null;
+  let investmentUnsubscribe = null;
+  let investmentCollectionRef = null;
+  let investmentSnapshotReady = false;
   let cloudInitPromise = null;
   let cloudError = null;
   const pendingOperationIds = new Map();
@@ -235,11 +238,172 @@ window.VV = (function(){
   const PENDING_OPERATIONS_KEY = "vv_pending_operations";
   const CONFLICT_BACKUP_KEY = "vv_sync_conflict_backup";
   const INVESTMENT_CONTRIBUTIONS_KEY = "vv_aportes_inversion";
+  const investmentMigrationInFlight = new Set();
+  const investmentMigrationAttempted = new Set();
 
   function isCloudConfigured(){ return !!FIREBASE_CONFIG.apiKey; }
   function cloudSnapshot(){ return cloudState; }
   function isCloudReady(){ return cloudReady && !cloudConflict; }
   function getCloudStatus(){ return { status: cloudStatus, error: cloudError, conflict: cloudConflict }; }
+
+  function emitInvestmentCloudStatus(status, error){
+    window.dispatchEvent(new CustomEvent("vv:investment-status", {
+      detail: { status, error: error || null }
+    }));
+  }
+
+  function investmentTimestampMillis(value){
+    if(value && typeof value.toMillis === "function") return value.toMillis();
+    if(typeof value === "number") return value;
+    if(typeof value === "string"){
+      const parsed = Date.parse(value);
+      return Number.isFinite(parsed) ? parsed : 0;
+    }
+    return 0;
+  }
+
+  function normalizeInvestmentDocument(snapshot){
+    const data = snapshot.data() || {};
+    return {
+      ...data,
+      id: snapshot.id,
+      fecha: investmentTimestampMillis(data.fecha),
+      creadoEn: investmentTimestampMillis(data.creadoEn),
+      descripcionEditadaEn: data.descripcionEditadaEn == null
+        ? null : investmentTimestampMillis(data.descripcionEditadaEn),
+      anulado: data.anulado === true
+    };
+  }
+
+  function investmentToFirestore(record){
+    const timestamp = millis => firebase.firestore.Timestamp.fromMillis(Number(millis));
+    return {
+      socioId: String(record.socioId || ""),
+      socioNombre: String(record.socioNombre || ""),
+      monto: Number(record.monto),
+      fecha: timestamp(record.fecha),
+      descripcion: String(record.descripcion || ""),
+      creadoEn: timestamp(investmentTimestampMillis(record.creadoEn) || Date.now()),
+      descripcionEditadaEn: record.descripcionEditadaEn == null
+        ? null : timestamp(investmentTimestampMillis(record.descripcionEditadaEn)),
+      anulado: record.anulado === true
+    };
+  }
+
+  function mergeInvestmentRecords(localRecords, remoteRecords){
+    const merged = new Map();
+    localRecords.forEach(item => {
+      if(item && typeof item.id === "string") merged.set(item.id, item);
+    });
+    remoteRecords.forEach(item => {
+      const local = merged.get(item.id);
+      if(!local){
+        merged.set(item.id, item);
+        return;
+      }
+      const localDescriptionEdit = investmentTimestampMillis(local.descripcionEditadaEn);
+      const remoteDescriptionEdit = investmentTimestampMillis(item.descripcionEditadaEn);
+      merged.set(item.id, {
+        ...local,
+        ...item,
+        ...(localDescriptionEdit > remoteDescriptionEdit
+          ? {
+            descripcion: local.descripcion,
+            descripcionEditadaEn: local.descripcionEditadaEn
+          }
+          : {}),
+        anulado: local.anulado === true || item.anulado === true
+      });
+    });
+    return Array.from(merged.values()).sort((a, b) => Number(a.fecha) - Number(b.fecha));
+  }
+
+  async function reconcileLocalInvestmentChanges(localRecords, remoteRecords){
+    const remoteById = new Map(remoteRecords.map(item => [item.id, item]));
+    const updates = [];
+    localRecords.forEach(local => {
+      const remote = local && remoteById.get(local.id);
+      if(!remote) return;
+      const changes = {};
+      const localEdit = investmentTimestampMillis(local.descripcionEditadaEn);
+      const remoteEdit = investmentTimestampMillis(remote.descripcionEditadaEn);
+      if(localEdit > remoteEdit){
+        changes.descripcion = String(local.descripcion || "");
+        changes.descripcionEditadaEn = localEdit;
+      }
+      if(local.anulado === true && remote.anulado !== true) changes.anulado = true;
+      if(Object.keys(changes).length){
+        updates.push(persistInvestmentDocument(local, changes, false));
+      }
+    });
+    const results = await Promise.allSettled(updates);
+    const rejected = results.find(result => result.status === "rejected");
+    if(rejected){
+      emitInvestmentCloudStatus("error", rejected.reason);
+      console.error("No se pudieron sincronizar cambios locales de aportes:", rejected.reason);
+    }else{
+      emitInvestmentCloudStatus("loaded");
+    }
+  }
+
+  async function migrateLocalInvestmentRecords(localRecords, remoteIds){
+    const unsynced = localRecords.filter(item => item && item.id && !remoteIds.has(item.id)
+      && !investmentMigrationAttempted.has(item.id) && !investmentMigrationInFlight.has(item.id));
+    if(!unsynced.length) return;
+    emitInvestmentCloudStatus("syncing");
+    const results = await Promise.allSettled(unsynced.map(async item => {
+      investmentMigrationInFlight.add(item.id);
+      try{
+        const reference = investmentCollectionRef.doc(item.id);
+        await cloudDb.runTransaction(async transaction => {
+          const current = await transaction.get(reference);
+          if(!current.exists) transaction.set(reference, investmentToFirestore(item));
+        });
+        investmentMigrationAttempted.add(item.id);
+      }finally{
+        investmentMigrationInFlight.delete(item.id);
+      }
+    }));
+    const rejected = results.find(result => result.status === "rejected");
+    if(rejected){
+      emitInvestmentCloudStatus("error", rejected.reason);
+      console.error("No se pudieron sincronizar aportes locales con Firestore:", rejected.reason);
+      return;
+    }
+    if(investmentSnapshotReady) emitInvestmentCloudStatus("loaded");
+  }
+
+  function startInvestmentSync(){
+    if(!cloudReady || !cloudRef || typeof firebase === "undefined"){
+      emitInvestmentCloudStatus("local-only", new Error("Firestore todavía no está listo; los aportes nuevos se conservarán localmente."));
+      return false;
+    }
+    if(investmentUnsubscribe) investmentUnsubscribe();
+    investmentCollectionRef = cloudRef.collection("aportes_inversion");
+    investmentSnapshotReady = false;
+    emitInvestmentCloudStatus("connecting");
+    investmentUnsubscribe = investmentCollectionRef.onSnapshot(snapshot => {
+      try{
+        const remoteRecords = snapshot.docs.map(normalizeInvestmentDocument);
+        const remoteIds = new Set(remoteRecords.map(item => item.id));
+        const localRecords = loadInvestmentContributions();
+        const merged = mergeInvestmentRecords(localRecords, remoteRecords);
+        investmentSnapshotReady = true;
+        saveInvestmentContributions(merged);
+        if(localRecords.some(item => item && item.id && !remoteIds.has(item.id))){
+          migrateLocalInvestmentRecords(localRecords, remoteIds);
+        }
+        reconcileLocalInvestmentChanges(localRecords, remoteRecords);
+      }catch(err){
+        emitInvestmentCloudStatus("error", err);
+        console.error("No se pudieron integrar los aportes de Firestore:", err);
+      }
+    }, err => {
+      emitInvestmentCloudStatus("error", err);
+      console.error("No se pudo escuchar la colección de aportes en Firestore:", err);
+    });
+    return true;
+  }
 
   function emitCloudReadyStatus(){
     emitCloudStatus(cloudLocalBackupPending ? "loaded-backup-error" : "loaded",
@@ -553,10 +717,12 @@ window.VV = (function(){
     emitCloudStatus("initializing");
     if(!isCloudConfigured()){
       emitCloudStatus("read-error", new Error("Firebase no está configurado."));
+      emitInvestmentCloudStatus("local-only", new Error("Firebase no está configurado; los aportes se conservan localmente."));
       return Promise.resolve(false);
     }
     if(typeof firebase === "undefined"){
       emitCloudStatus("connection-error", new Error("No se pudo cargar el SDK de Firebase."));
+      emitInvestmentCloudStatus("local-only", new Error("No se pudo cargar Firebase; los aportes se conservan localmente."));
       return Promise.resolve(false);
     }
     cloudInitPromise = (async () => {
@@ -571,6 +737,7 @@ window.VV = (function(){
           initialSnapshot = await cloudRef.get({ source: "server" });
         }catch(err){
           emitCloudStatus(classifyCloudError(err, "read"), err);
+          emitInvestmentCloudStatus("local-only", err);
           return false;
         }
         if(!initialSnapshot.exists || Object.keys(initialSnapshot.data() || {}).length === 0){
@@ -658,10 +825,14 @@ window.VV = (function(){
           cloudReady = false;
           emitCloudStatus(classifyCloudError(err, initializationOperation), err);
         });
+        if(cloudReady) startInvestmentSync();
+        else emitInvestmentCloudStatus("local-only",
+          new Error("Firestore de aportes no se inicializó; el historial local se conserva."));
         return cloudReady;
       }catch(err){
         cloudReady = false;
         emitCloudStatus(classifyCloudError(err, initializationOperation), err);
+        if(!investmentSnapshotReady) emitInvestmentCloudStatus("local-only", err);
         console.error("Error al inicializar Firestore:", err);
         return false;
       }
@@ -670,6 +841,11 @@ window.VV = (function(){
   }
 
   function disposeCloud(){
+    if(investmentUnsubscribe){
+      investmentUnsubscribe();
+      investmentUnsubscribe = null;
+    }
+    investmentSnapshotReady = false;
     if(cloudUnsubscribe){
       cloudUnsubscribe();
       cloudUnsubscribe = null;
@@ -682,6 +858,17 @@ window.VV = (function(){
     disposeCloud();
     cloudConflict = false;
     return initCloud();
+  }
+
+  function retryInvestmentSync(){
+    if(!cloudReady || !cloudRef) return retryCloud();
+    if(investmentUnsubscribe){
+      investmentUnsubscribe();
+      investmentUnsubscribe = null;
+    }
+    investmentMigrationAttempted.clear();
+    investmentSnapshotReady = false;
+    return startInvestmentSync();
   }
 
   function requireCloudReady(){
@@ -1042,7 +1229,7 @@ window.VV = (function(){
     return Array.from(map.values()).sort((a,b) => b.total - a.total);
   }
 
-  /* ---------- Aportes de inversión (almacenamiento local) ---------- */
+  /* ---------- Aportes de inversión: caché local y persistencia remota ---------- */
   function loadInvestmentContributions(){
     let stored;
     try{
@@ -1070,7 +1257,50 @@ window.VV = (function(){
     return contributions;
   }
 
-  function registerInvestmentContribution({ socioNombre, monto, fecha, descripcion }){
+  async function persistInvestmentDocument(record, changes, createOnly){
+    if(!investmentSnapshotReady || !investmentCollectionRef){
+      throw new Error("Firestore de aportes no está conectado todavía.");
+    }
+    const reference = investmentCollectionRef.doc(record.id);
+    await cloudDb.runTransaction(async transaction => {
+      const current = await transaction.get(reference);
+      if(createOnly){
+        if(current.exists){
+          const currentData = normalizeInvestmentDocument(current);
+          if(currentData.socioId !== record.socioId || Number(currentData.monto) !== Number(record.monto)
+            || Number(currentData.fecha) !== Number(record.fecha)){
+            throw new Error("Ya existe un aporte con este identificador y no se modificó.");
+          }
+          return;
+        }
+        transaction.set(reference, investmentToFirestore(record));
+        return;
+      }
+      if(current.exists){
+        const firestoreChanges = { ...changes };
+        if(Object.prototype.hasOwnProperty.call(firestoreChanges, "descripcionEditadaEn")){
+          firestoreChanges.descripcionEditadaEn = firebase.firestore.Timestamp.fromMillis(
+            Number(firestoreChanges.descripcionEditadaEn)
+          );
+        }
+        transaction.update(reference, firestoreChanges);
+      }else{
+        transaction.set(reference, investmentToFirestore(record));
+      }
+    });
+    emitInvestmentCloudStatus("loaded");
+  }
+
+  function localSaveWarning(action, err){
+    emitInvestmentCloudStatus("error", err);
+    console.error("El aporte se conservó localmente, pero no se confirmó en Firestore:", err);
+    const warning = new Error(action + " Se conservó en este navegador, pero no se confirmó en Firebase. "
+      + (err && err.message ? err.message : "Verifica la conexión y permisos e intenta sincronizar de nuevo."));
+    warning.localSaved = true;
+    return warning;
+  }
+
+  async function registerInvestmentContribution({ socioNombre, monto, fecha, descripcion }){
     const socio = String(socioNombre || "").trim();
     const amount = Number(monto);
     const date = Number(fecha);
@@ -1096,10 +1326,15 @@ window.VV = (function(){
       anulado: false
     };
     saveInvestmentContributions([...loadInvestmentContributions(), contribution]);
+    try{
+      await persistInvestmentDocument(contribution, null, true);
+    }catch(err){
+      throw localSaveWarning("El aporte no se sincronizó.", err);
+    }
     return contribution;
   }
 
-  function editInvestmentContributionDescription(id, descripcion){
+  async function editInvestmentContributionDescription(id, descripcion){
     const description = String(descripcion || "");
     if(description.length > 500) throw new TypeError("La descripción no puede superar 500 caracteres.");
     const contributions = loadInvestmentContributions();
@@ -1110,10 +1345,18 @@ window.VV = (function(){
       ? { ...item, descripcion: description, descripcionEditadaEn: Date.now() }
       : item);
     saveInvestmentContributions(updated);
+    try{
+      await persistInvestmentDocument(updated[index], {
+        descripcion: description,
+        descripcionEditadaEn: updated[index].descripcionEditadaEn
+      }, false);
+    }catch(err){
+      throw localSaveWarning("La descripción no se sincronizó.", err);
+    }
     return updated[index];
   }
 
-  function annulInvestmentContribution(id){
+  async function annulInvestmentContribution(id){
     const contributions = loadInvestmentContributions();
     const index = contributions.findIndex(item => item.id === id);
     if(index < 0) throw new Error("No se encontró el aporte seleccionado.");
@@ -1122,6 +1365,11 @@ window.VV = (function(){
       ? { ...item, anulado: true }
       : item);
     saveInvestmentContributions(updated);
+    try{
+      await persistInvestmentDocument(updated[index], { anulado: true }, false);
+    }catch(err){
+      throw localSaveWarning("La anulación no se sincronizó.", err);
+    }
     return updated[index];
   }
 
@@ -1276,6 +1524,7 @@ window.VV = (function(){
     archiveExpenseItems, getExpenseMonthRows, registerExpense, getOpenDayExpenses, loadClosures, closeOpenDay,
     loadInvestmentContributions, registerInvestmentContribution,
     editInvestmentContributionDescription, annulInvestmentContribution,
+    retryInvestmentSync,
     AUTH, initCloud, disposeCloud, retryCloud, resolveCloudConflict, retryPendingOperations,
     isCloudConfigured, isCloudReady, hasCloudSnapshot(){ return cloudRemoteExists && !!cloudState; }, getCloudStatus
   };

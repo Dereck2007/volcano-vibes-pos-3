@@ -222,11 +222,11 @@
         annulButton.type = "button";
         annulButton.className = "investment-annul";
         annulButton.textContent = "Anular";
-        annulButton.addEventListener("click", () => {
+        annulButton.addEventListener("click", async () => {
           if(!window.confirm("¿Anular este aporte? Se conservará en el historial, pero dejará de sumar en los totales.")) return;
           try{
-            annulInvestmentContribution(item.id);
-            toast("Aporte anulado.");
+            await annulInvestmentContribution(item.id);
+            toast("Aporte anulado y sincronizado con Firebase.");
           }catch(err){
             toast("No se pudo anular el aporte. " + err.message);
           }
@@ -248,6 +248,34 @@
   const editInvestmentOverlay = document.getElementById("editInvestmentOverlay");
   const editInvestmentForm = document.getElementById("editInvestmentForm");
   let editingInvestmentId = null;
+  const investmentSyncMessages = {
+    connecting: "Conectando los aportes con Firestore…",
+    syncing: "Guardando en Firestore los aportes locales existentes…",
+    loaded: "Aportes sincronizados con Firestore.",
+    "local-only": "Firestore no está listo. Los aportes se conservan localmente y aún no están disponibles en otros dispositivos.",
+    error: "No se pudo sincronizar Firestore. Los aportes locales se conservan."
+  };
+  window.addEventListener("vv:investment-status", event => {
+    const status = event.detail || {};
+    const container = document.getElementById("investmentSyncStatus");
+    const message = investmentSyncMessages[status.status] || "Estado de sincronización desconocido.";
+    document.getElementById("investmentSyncText").textContent = status.error
+      ? message + " " + (status.error.message || String(status.error))
+      : message;
+    container.dataset.state = status.status || "error";
+    document.getElementById("retryInvestmentSync").hidden = !["error", "local-only"].includes(status.status);
+  });
+  document.getElementById("retryInvestmentSync").addEventListener("click", async event => {
+    event.currentTarget.disabled = true;
+    try{
+      await window.VV.retryInvestmentSync();
+    }catch(err){
+      console.error("No se pudo reintentar la sincronización de aportes:", err);
+      toast("No se pudo reintentar la sincronización. " + err.message);
+    }finally{
+      event.currentTarget.disabled = false;
+    }
+  });
   document.getElementById("btnNewInvestment").addEventListener("click", () => {
     investmentForm.reset();
     document.getElementById("investmentPartner").value = window.VV.AUTH.currentUser();
@@ -261,7 +289,7 @@
   investmentOverlay.addEventListener("click", event => {
     if(event.target === investmentOverlay) investmentOverlay.hidden = true;
   });
-  investmentForm.addEventListener("submit", event => {
+  investmentForm.addEventListener("submit", async event => {
     event.preventDefault();
     const amount = Number(document.getElementById("investmentAmount").value);
     const dateValue = document.getElementById("investmentDate").value;
@@ -276,7 +304,7 @@
     const saveButton = document.getElementById("btnSaveInvestment");
     saveButton.disabled = true;
     try{
-      registerInvestmentContribution({
+      await registerInvestmentContribution({
         socioNombre: document.getElementById("investmentPartner").value,
         monto: amount,
         fecha: investmentDateTimestamp(dateValue),
@@ -284,9 +312,13 @@
       });
       investmentOverlay.hidden = true;
       investmentForm.reset();
-      toast("Aporte registrado.");
+      toast("Aporte registrado y sincronizado con Firebase.");
     }catch(err){
       toast("No se pudo registrar el aporte. " + err.message);
+      if(err.localSaved){
+        investmentOverlay.hidden = true;
+        investmentForm.reset();
+      }
     }finally{
       saveButton.disabled = false;
     }
@@ -301,7 +333,7 @@
       editingInvestmentId = null;
     }
   });
-  editInvestmentForm.addEventListener("submit", event => {
+  editInvestmentForm.addEventListener("submit", async event => {
     event.preventDefault();
     const description = document.getElementById("editInvestmentDescription").value;
     if(description.length > 500){
@@ -311,12 +343,16 @@
     const saveButton = document.getElementById("btnSaveEditInvestment");
     saveButton.disabled = true;
     try{
-      editInvestmentContributionDescription(editingInvestmentId, description);
+      await editInvestmentContributionDescription(editingInvestmentId, description);
       editInvestmentOverlay.hidden = true;
       editingInvestmentId = null;
-      toast("Descripción actualizada.");
+      toast("Descripción actualizada y sincronizada con Firebase.");
     }catch(err){
       toast("No se pudo actualizar la descripción. " + err.message);
+      if(err.localSaved){
+        editInvestmentOverlay.hidden = true;
+        editingInvestmentId = null;
+      }
     }finally{
       saveButton.disabled = false;
     }
