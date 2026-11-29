@@ -4,8 +4,9 @@
 - `index.html` — **Punto de venta**: catálogo por categorías, carrito lateral, cobro con cálculo de cambio e impresión de factura.
 - `gastos.html` — **Gastos**: registro de compras de insumos (precio siempre digitado a mano), con su propio reporte diario/mensual y exportación a PDF/Excel.
 - `ventas.html` — **Ventas y reportes**: tarjetas del día/mes, tabla diaria, consolidado mensual por producto, exportar PDF/Excel, cerrar día.
-- `store.js` — catálogo de productos, insumos y toda la persistencia (compartido por las tres pantallas).
-- `pos.js` / `gastos.js` / `ventas.js` — lógica de cada pantalla.
+- `registros.html` — **Registros manuales**: métodos de cobro configurables, registro de montos independientes y consulta por turno.
+- `store.js` — catálogo de productos, insumos y persistencia compartida por las pantallas.
+- `pos.js` / `gastos.js` / `ventas.js` / `registros.js` — lógica de cada pantalla.
 - `style.css` — estilos de toda la app.
 
 ## Cómo probarlo
@@ -41,6 +42,12 @@ En "Ventas y reportes" ahora hay un panel **Resumen financiero** que resta los g
 - El PDF conserva las filas de inversión en el resumen y permite incluir u omitir el detalle de aportes.
 - Los aportes se guardan en la subcolección `volcano_vibes/admin/aportes_inversion` y se escuchan en tiempo real. La copia `vv_aportes_inversion` de `localStorage` se conserva como caché y respaldo: al conectar, los registros locales que aún no estén en Firestore se copian sin sobrescribir documentos existentes ni eliminar datos. La UI avisa si Firestore rechaza o no confirma la sincronización.
 - Las fechas se serializan como `Timestamp` en Firestore y el ID del documento es el ID estable del aporte. Esta función no agrega autenticación, roles ni reglas de Firestore; las reglas ya configuradas deben permitir leer, crear y actualizar los documentos de la subcolección.
+
+## Registros manuales por turno
+- En **Registros manuales**, se configura un catálogo de métodos de cobro y se registran montos enteros positivos junto con una descripción opcional. Los métodos pueden renombrarse o desactivarse; los registros históricos no se eliminan.
+- Cada nuevo registro se asocia al turno abierto confirmado en Firestore, incluyendo la fecha del turno, su hora de apertura y la hora del registro. El historial se escucha en tiempo real y se puede filtrar por turno y método; al cerrar un turno, sus registros permanecen consultables.
+- Los totales son solo informativos: no se agregan a ventas, caja, ganancias, reportes ni PDF.
+- Los métodos y registros se guardan en las subcolecciones `volcano_vibes/admin/metodos_cobro` y `volcano_vibes/admin/registros_manuales`. Esta función no crea reglas ni habilita Firebase Authentication; el acceso depende de la configuración actual de Firestore.
 
 ## Inicio de sesión (usuario y contraseña)
 El login solo se pide una vez, al entrar por `index.html` (Punto de venta) — de ahí en adelante puedes moverte a Gastos y a Ventas y reportes sin que te lo vuelvan a pedir.

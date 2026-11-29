@@ -1508,6 +1508,168 @@ window.VV = (function(){
     });
   }
 
+  /* ---------- Registros manuales independientes de ventas e informes ---------- */
+  const MANUAL_PAYMENT_METHODS = "metodos_cobro";
+  const MANUAL_PAYMENT_ENTRIES = "registros_manuales";
+
+  function manualPaymentMillis(value){
+    if(value && typeof value.toMillis === "function") return value.toMillis();
+    if(Number.isFinite(Number(value))) return Number(value);
+    return 0;
+  }
+
+  function subscribeManualPayments(onData, onError){
+    requireCloudReady();
+    if(typeof onData !== "function") throw new TypeError("Se requiere una función para recibir los registros.");
+    const methodsRef = cloudRef.collection(MANUAL_PAYMENT_METHODS);
+    const entriesRef = cloudRef.collection(MANUAL_PAYMENT_ENTRIES);
+    let methods = [];
+    let entries = [];
+    let methodsReady = false;
+    let entriesReady = false;
+    let active = true;
+    const publish = () => {
+      if(active && methodsReady && entriesReady) onData({ methods, entries });
+    };
+    const fail = err => {
+      if(active && typeof onError === "function") onError(err);
+    };
+    const unsubscribeMethods = methodsRef.onSnapshot(snapshot => {
+      methods = snapshot.docs.map(doc => {
+        const data = doc.data() || {};
+        return {
+          ...data,
+          id: doc.id,
+          createdAt: manualPaymentMillis(data.createdAt),
+          updatedAt: manualPaymentMillis(data.updatedAt),
+          active: data.active === true
+        };
+      });
+      methodsReady = true;
+      publish();
+    }, fail);
+    const unsubscribeEntries = entriesRef.onSnapshot(snapshot => {
+      entries = snapshot.docs.map(doc => {
+        const data = doc.data() || {};
+        return {
+          ...data,
+          id: doc.id,
+          shiftOpenedAt: manualPaymentMillis(data.shiftOpenedAt),
+          recordedAt: manualPaymentMillis(data.recordedAt)
+        };
+      });
+      entriesReady = true;
+      publish();
+    }, fail);
+    return () => {
+      active = false;
+      unsubscribeMethods();
+      unsubscribeEntries();
+    };
+  }
+
+  async function addManualPaymentMethod(name){
+    requireCloudReady();
+    const methodName = String(name || "").trim();
+    if(!methodName || methodName.length > 80){
+      throw new TypeError("El nombre del método debe tener entre 1 y 80 caracteres.");
+    }
+    const id = newId();
+    const now = firebase.firestore.Timestamp.fromMillis(Date.now());
+    const reference = cloudRef.collection(MANUAL_PAYMENT_METHODS).doc(id);
+    await cloudDb.runTransaction(async transaction => {
+      const current = await transaction.get(reference);
+      if(current.exists) throw new Error("Ya existe un método con este identificador.");
+      transaction.set(reference, { name: methodName, active: true, createdAt: now, updatedAt: now });
+    });
+    return id;
+  }
+
+  async function renameManualPaymentMethod(id, name){
+    requireCloudReady();
+    const methodName = String(name || "").trim();
+    if(!id) throw new TypeError("Selecciona un método de pago.");
+    if(!methodName || methodName.length > 80){
+      throw new TypeError("El nombre del método debe tener entre 1 y 80 caracteres.");
+    }
+    const reference = cloudRef.collection(MANUAL_PAYMENT_METHODS).doc(id);
+    await cloudDb.runTransaction(async transaction => {
+      const current = await transaction.get(reference);
+      if(!current.exists) throw new Error("El método seleccionado ya no existe.");
+      transaction.update(reference, {
+        name: methodName,
+        updatedAt: firebase.firestore.Timestamp.fromMillis(Date.now())
+      });
+    });
+  }
+
+  async function setManualPaymentMethodActive(id, active){
+    requireCloudReady();
+    if(!id) throw new TypeError("Selecciona un método de pago.");
+    const reference = cloudRef.collection(MANUAL_PAYMENT_METHODS).doc(id);
+    await cloudDb.runTransaction(async transaction => {
+      const current = await transaction.get(reference);
+      if(!current.exists) throw new Error("El método seleccionado ya no existe.");
+      transaction.update(reference, {
+        active: active === true,
+        updatedAt: firebase.firestore.Timestamp.fromMillis(Date.now())
+      });
+    });
+  }
+
+  async function registerManualPaymentEntry({ methodId, amount, description, expectedShiftId }){
+    requireCloudReady();
+    const value = Number(amount);
+    const note = String(description || "").trim();
+    if(!methodId) throw new TypeError("Selecciona un método de pago.");
+    if(!Number.isSafeInteger(value) || value <= 0){
+      throw new TypeError("El monto debe ser un entero mayor que cero.");
+    }
+    if(note.length > 300) throw new TypeError("La descripción no puede superar 300 caracteres.");
+    const currentShift = getOpenDay();
+    if(!currentShift.id || currentShift.id === "loading" || !currentShift.openedAt){
+      throw new Error("No hay un turno abierto confirmado en Firestore.");
+    }
+    if(expectedShiftId && expectedShiftId !== currentShift.id){
+      throw new Error("El turno cambió. Actualiza la pantalla antes de guardar el registro.");
+    }
+
+    const id = newId();
+    const methodRef = cloudRef.collection(MANUAL_PAYMENT_METHODS).doc(methodId);
+    const entryRef = cloudRef.collection(MANUAL_PAYMENT_ENTRIES).doc(id);
+    const shiftId = currentShift.id;
+    const recordedAt = firebase.firestore.Timestamp.fromMillis(Date.now());
+    await cloudDb.runTransaction(async transaction => {
+      const [parent, method, existing] = await Promise.all([
+        transaction.get(cloudRef),
+        transaction.get(methodRef),
+        transaction.get(entryRef)
+      ]);
+      if(!parent.exists) throw new Error("No se encontró el documento principal del negocio.");
+      const remoteState = normalizedState(parent.data());
+      const remoteShift = remoteState.vv_openDay;
+      if(!remoteShift || remoteShift.id !== shiftId){
+        throw new Error("El turno cambió en otro dispositivo. El registro no se guardó.");
+      }
+      if(!method.exists || method.data().active !== true){
+        throw new Error("El método fue desactivado o ya no existe. Actualiza la pantalla.");
+      }
+      if(existing.exists) throw new Error("No se pudo reservar un identificador único para el registro.");
+      transaction.set(entryRef, {
+        methodId,
+        methodName: String(method.data().name || ""),
+        amount: value,
+        description: note,
+        shiftId,
+        shiftBusinessDate: remoteShift.businessDate,
+        shiftOpenedAt: firebase.firestore.Timestamp.fromMillis(Number(remoteShift.openedAt)),
+        recordedAt,
+        recordedBy: AUTH.currentUser()
+      });
+    });
+    return { id };
+  }
+
   return {
     NEGOCIO, PRODUCTS, CATEGORIES, SUPPLIES, CRC, escapeHtml,
     getProducts(){
@@ -1525,6 +1687,8 @@ window.VV = (function(){
     loadInvestmentContributions, registerInvestmentContribution,
     editInvestmentContributionDescription, annulInvestmentContribution,
     retryInvestmentSync,
+    subscribeManualPayments, addManualPaymentMethod, renameManualPaymentMethod,
+    setManualPaymentMethodActive, registerManualPaymentEntry,
     AUTH, initCloud, disposeCloud, retryCloud, resolveCloudConflict, retryPendingOperations,
     isCloudConfigured, isCloudReady, hasCloudSnapshot(){ return cloudRemoteExists && !!cloudState; }, getCloudStatus
   };

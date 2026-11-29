@@ -1,0 +1,171 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Volcano Vibes · Registros manuales</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Anton&family=Montserrat:wght@500;700;800&family=Oswald:wght@400;500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css">
+<script src="store.js"></script>
+<script>window.VV.AUTH.requireLogin();</script>
+</head>
+<body>
+
+<div class="magma-glow magma-glow--tl"></div>
+<div class="magma-glow magma-glow--br"></div>
+
+<header class="topbar">
+  <div class="brand">
+    <svg class="brand__flame" viewBox="0 0 48 48" fill="none" xmlns="http://www.w3.org/2000/svg">
+      <path d="M24 4C24 4 15 14 15 23C15 28.5 18.5 31 21 31C21 28 19.5 25.5 21 22C21.8 27 26 27.5 26 32C26 34.5 24.5 36 24.5 36C24.5 36 33 32.5 33 22C33 15 27 12 27 7C27 5.5 27.5 4.5 27.5 4.5C27.5 4.5 24 4 24 4Z" fill="url(#flameGrad)"/>
+      <path d="M18 30C18 30 13 32.5 13 38C13 42 17 44 24 44C31 44 35 42 35 38C35 32.5 30 30 30 30C31 35 28.5 38 24 38C19.5 38 17 35 18 30Z" fill="url(#baseGrad)"/>
+      <defs>
+        <linearGradient id="flameGrad" x1="24" y1="4" x2="24" y2="36" gradientUnits="userSpaceOnUse">
+          <stop stop-color="#FFC93C"/><stop offset="0.5" stop-color="#FF6B1A"/><stop offset="1" stop-color="#FF3D7A"/>
+        </linearGradient>
+        <linearGradient id="baseGrad" x1="24" y1="30" x2="24" y2="44" gradientUnits="userSpaceOnUse">
+          <stop stop-color="#FF3D7A"/><stop offset="1" stop-color="#8E1F5A"/>
+        </linearGradient>
+      </defs>
+    </svg>
+    <div class="brand__text">
+      <h1>VOLCANO VIBES</h1>
+      <p>Registros manuales</p>
+    </div>
+  </div>
+  <nav class="pagenav">
+    <a href="index.html" class="pagenav__link">Punto de venta</a>
+    <a href="gastos.html" class="pagenav__link">Gastos</a>
+    <a href="ventas.html" class="pagenav__link">Ventas y reportes</a>
+    <a href="registros.html" class="pagenav__link pagenav__link--active">Registros manuales</a>
+    <button type="button" class="pagenav__logout" id="btnLogout">Cerrar sesión</button>
+  </nav>
+</header>
+
+<div class="cloud-status" id="cloudStatus" data-state="initializing" role="status" aria-live="polite">
+  <span id="cloudStatusText">Conectando con Firestore…</span>
+  <button type="button" id="retryCloud" hidden>Reintentar</button>
+  <button type="button" id="retryPending" hidden>Reintentar operaciones pendientes</button>
+  <button type="button" id="useRemoteData" hidden>Usar Firestore y conservar copia local</button>
+</div>
+<div class="cloud-status manual-cloud-status" id="manualPageStatus" data-state="connecting" role="status" aria-live="polite">
+  <span id="manualPageStatusText">Conectando catálogo e historial…</span>
+</div>
+
+<main class="wrap manual-page">
+  <section class="panel">
+    <div class="panel__head">
+      <h2>Turno abierto</h2>
+      <p>Los nuevos registros se asignan automáticamente al turno confirmado en Firestore.</p>
+    </div>
+    <div class="manual-shift-summary">
+      <div><span>Fecha del turno</span><strong id="openShiftDate">Esperando Firestore…</strong></div>
+      <div><span>Abierto desde</span><strong id="openShiftTime">—</strong></div>
+      <div><span>Identificador de turno</span><strong id="openShiftId">—</strong></div>
+    </div>
+    <p class="manual-separation-note">Esta sección es independiente: sus registros no se suman a ventas, caja, ganancias, reportes ni PDF.</p>
+  </section>
+
+  <section class="manual-setup-grid">
+    <section class="panel">
+      <div class="panel__head">
+        <h2>Agregar método</h2>
+        <p>El dueño administra el catálogo. Desactivar un método conserva su historial.</p>
+      </div>
+      <form class="manual-form" id="manualMethodForm">
+        <label for="manualMethodName">Nombre del método</label>
+        <div class="manual-inline-form">
+          <input type="text" id="manualMethodName" maxlength="80" placeholder="Ej. Efectivo, SINPE, Datáfono" required>
+          <button type="submit" class="btn btn--charge" id="btnAddMethod">Agregar método</button>
+        </div>
+      </form>
+      <div class="table-wrap">
+        <table id="manualMethodsTable">
+          <thead><tr><th>Método</th><th>Estado</th><th>Acciones</th></tr></thead>
+          <tbody></tbody>
+        </table>
+        <p class="empty-msg" id="emptyManualMethods">Aún no hay métodos. Agrega los que utiliza el negocio.</p>
+      </div>
+    </section>
+
+    <section class="panel">
+      <div class="panel__head">
+        <h2>Nuevo registro</h2>
+        <p>Registra un monto manual separado de las ventas.</p>
+      </div>
+      <form class="manual-form" id="manualEntryForm">
+        <label for="manualEntryMethod">Método</label>
+        <select id="manualEntryMethod" required>
+          <option value="">Selecciona un método</option>
+        </select>
+        <label for="manualEntryAmount">Monto (CRC)</label>
+        <input type="number" id="manualEntryAmount" min="1" step="1" inputmode="numeric" required>
+        <label for="manualEntryDescription">Descripción (opcional)</label>
+        <textarea id="manualEntryDescription" maxlength="300" rows="3" placeholder="Detalle del registro (máximo 300 caracteres)"></textarea>
+        <button type="submit" class="btn btn--charge" id="btnSaveManualEntry">Guardar registro</button>
+      </form>
+      <p class="manual-form-hint" id="manualEntryHint">Agrega y activa al menos un método para registrar montos.</p>
+    </section>
+  </section>
+
+  <section class="panel">
+    <div class="panel__head">
+      <h2>Historial de registros</h2>
+      <p>Elige el turno para consultar sus registros y totales por método. El historial se conserva al cerrar cada turno.</p>
+    </div>
+    <div class="manual-filters">
+      <div>
+        <label for="manualShiftFilter">Turno</label>
+        <select id="manualShiftFilter"><option value="">Esperando Firestore…</option></select>
+      </div>
+      <div>
+        <label for="manualMethodFilter">Método</label>
+        <select id="manualMethodFilter"><option value="">Todos los métodos</option></select>
+      </div>
+    </div>
+    <div class="table-wrap manual-table-wrap">
+      <table id="manualTotalsTable">
+        <thead><tr><th>Método</th><th>Registros</th><th>Total del turno</th></tr></thead>
+        <tbody></tbody>
+      </table>
+      <p class="empty-msg" id="emptyManualTotals">No hay montos para mostrar en este turno.</p>
+    </div>
+    <div class="table-wrap manual-table-wrap">
+      <table id="manualEntriesTable">
+        <thead><tr><th>Fecha del turno</th><th>Turno abierto</th><th>Registrado</th><th>Método</th><th>Monto</th><th>Descripción</th><th>Usuario</th></tr></thead>
+        <tbody></tbody>
+      </table>
+      <p class="empty-msg" id="emptyManualEntries">No hay registros para este turno y método.</p>
+    </div>
+  </section>
+</main>
+
+<div class="toast" id="toast"></div>
+
+<script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-firestore-compat.js"></script>
+<script src="registros.js"></script>
+<script>
+  document.getElementById("btnLogout").addEventListener("click", function(){
+    window.VV.AUTH.logout();
+    location.href = "login.html";
+  });
+  window.VV.initCloud().then(function(ready){
+    window.VVManualPayments.start();
+  }).catch(function(error){
+    console.error("No se pudo iniciar Firestore:", error);
+    window.VVManualPayments.start();
+  });
+  window.addEventListener("pagehide", function(){
+    window.VVManualPayments.dispose();
+    window.VV.disposeCloud();
+  });
+  window.addEventListener("pageshow", function(event){
+    if(event.persisted) window.VV.initCloud().then(function(ready){
+      if(ready) window.VVManualPayments.start();
+    });
+  });
+</script>
+</body>
+</html>
