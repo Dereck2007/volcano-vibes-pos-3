@@ -2,7 +2,7 @@
   "use strict";
   const {
     CRC, escapeHtml, monthKey, getOpenDay, loadDay, loadArchive, loadExpenseDay, loadExpenseArchive,
-    getMonthRows, getOpenDaySales, getOpenDayExpenses, closeOpenDay,
+    getMonthRows, getOpenDaySales, getOpenDayExpenses, loadClosures, closeOpenDay,
     loadInvestmentContributions, registerInvestmentContribution,
     editInvestmentContributionDescription, annulInvestmentContribution
   } = window.VV;
@@ -45,17 +45,45 @@
     const method = String(sale.paymentMethod || "").toLowerCase();
     if(method === "cash" || method === "efectivo") return "cash";
     if(method === "card" || method === "tarjeta") return "card";
+    if(method === "sinpe") return "sinpe";
+    if(method === "split" || method === "combined") return "split";
     return "unclassified";
   }
   function paymentLabel(sale){
     const key = paymentKey(sale);
-    return key === "cash" ? "Efectivo" : key === "card" ? "Tarjeta" : "Sin método";
+    if(key === "split"){
+      const labels = { cash: "Efectivo", card: "Tarjeta", sinpe: "SINPE" };
+      const methods = Object.entries(sale.paymentAmounts || {})
+        .filter(([, amount]) => Number(amount) > 0)
+        .map(([method]) => labels[method])
+        .filter(Boolean);
+      return methods.length ? "Combinado (" + methods.join(" + ") + ")" : "Combinado";
+    }
+    return key === "cash" ? "Efectivo"
+      : key === "card" ? "Tarjeta"
+        : key === "sinpe" ? "SINPE" : "Sin método";
   }
   function sumPayments(sales){
+    const seenCombinedSales = new Set();
     return sales.reduce((acc, sale) => {
-      acc[paymentKey(sale)] += Number(sale.total) || 0;
+      const key = paymentKey(sale);
+      if(key === "split"){
+        const saleId = sale.operationId || sale.invoiceNumber || sale.id;
+        if(saleId && seenCombinedSales.has(saleId)) return acc;
+        if(saleId) seenCombinedSales.add(saleId);
+        const amounts = sale.paymentAmounts;
+        if(amounts && typeof amounts === "object"){
+          ["cash", "card", "sinpe"].forEach(method => {
+            acc[method] += Number(amounts[method]) || 0;
+          });
+        }else{
+          acc.unclassified += Number(sale.total) || 0;
+        }
+        return acc;
+      }
+      acc[key] += Number(sale.total) || 0;
       return acc;
-    }, { cash: 0, card: 0, unclassified: 0 });
+    }, { cash: 0, card: 0, sinpe: 0, split: 0, unclassified: 0 });
   }
 
   function getTodaySales(){ return getOpenDaySales(); }
@@ -375,6 +403,53 @@
     };
   }
 
+  function getCashClosuresForCurrentMonth(){
+    const currentMonth = monthKey(getOpenDay().businessDate);
+    return loadClosures()
+      .filter(closure => closure.businessDate && monthKey(closure.businessDate) === currentMonth)
+      .sort((a, b) => (Number(a.closedAt) || 0) - (Number(b.closedAt) || 0));
+  }
+
+  function displayBusinessDate(value){
+    if(!/^\d{4}-\d{2}-\d{2}$/.test(String(value || ""))) return "—";
+    const date = new Date(value + "T12:00:00");
+    return Number.isFinite(date.getTime()) ? date.toLocaleDateString("es-CR") : "—";
+  }
+
+  function renderCashClosures(){
+    const body = document.querySelector("#tableCashClosures tbody");
+    const empty = document.getElementById("emptyCashClosures");
+    const closures = getCashClosuresForCurrentMonth();
+    body.replaceChildren();
+    closures.forEach(closure => {
+      const amounts = closure.cashClose && closure.cashClose.amounts;
+      const hasManualClose = amounts && typeof amounts === "object";
+      const closeTime = Number(closure.closedAt);
+      const closeDate = Number.isFinite(closeTime) && closeTime > 0
+        ? new Date(closeTime).toLocaleString("es-CR", { dateStyle: "short", timeStyle: "short" })
+        : "—";
+      const values = hasManualClose
+        ? [
+          displayBusinessDate(closure.businessDate),
+          closeDate,
+          CRC(amounts.cash),
+          CRC(amounts.card),
+          CRC(amounts.sinpe),
+          CRC((Number(amounts.cash) || 0) + (Number(amounts.card) || 0) + (Number(amounts.sinpe) || 0))
+        ]
+        : [displayBusinessDate(closure.businessDate), closeDate, "No registrado", "No registrado", "No registrado", "—"];
+      const row = document.createElement("tr");
+      values.forEach((value, index) => {
+        const cell = document.createElement("td");
+        cell.textContent = String(value);
+        if(index > 1) cell.className = "num";
+        row.appendChild(cell);
+      });
+      body.appendChild(row);
+    });
+    empty.style.display = closures.length ? "none" : "block";
+  }
+
   function getReportContext(){
     const now = new Date();
     const openDay = getOpenDay();
@@ -393,12 +468,18 @@
   function paintProfit(f){
     const investment = getInvestmentFinancials();
     document.getElementById("pfVentasHoy").textContent = CRC(f.ventasHoy);
+    document.getElementById("pfPagosEfectivoHoy").textContent = CRC(f.pagosHoy.cash);
+    document.getElementById("pfPagosTarjetaHoy").textContent = CRC(f.pagosHoy.card);
+    document.getElementById("pfPagosSinpeHoy").textContent = CRC(f.pagosHoy.sinpe);
     document.getElementById("pfGastosHoy").textContent = CRC(f.gastosHoy);
     const netHoyEl = document.getElementById("pfGananciaHoy");
     netHoyEl.textContent = CRC(f.gananciaHoy);
     netHoyEl.closest(".profit-row").classList.toggle("profit-row--negative", f.gananciaHoy < 0);
 
     document.getElementById("pfVentasMes").textContent = CRC(f.ventasMes);
+    document.getElementById("pfPagosEfectivoMes").textContent = CRC(f.pagosMes.cash);
+    document.getElementById("pfPagosTarjetaMes").textContent = CRC(f.pagosMes.card);
+    document.getElementById("pfPagosSinpeMes").textContent = CRC(f.pagosMes.sinpe);
     document.getElementById("pfGastosMes").textContent = CRC(f.gastosMes);
     const netMesEl = document.getElementById("pfGananciaMes");
     netMesEl.textContent = CRC(f.gananciaMes);
@@ -422,8 +503,10 @@
     closeButton.disabled = !window.VV.isCloudReady();
     if(!window.VV.hasCloudSnapshot()){
       document.getElementById("openDayInfo").textContent = "Esperando datos de Firestore; las cifras aún no están disponibles.";
-      ["statVentasHoy", "statPlatosHoy", "statTotalMes", "pfVentasHoy", "pfGastosHoy",
+      ["statVentasHoy", "statPlatosHoy", "statTotalMes", "pfVentasHoy",
+        "pfPagosEfectivoHoy", "pfPagosTarjetaHoy", "pfPagosSinpeHoy", "pfGastosHoy",
         "pfGananciaHoy", "pfTotalInversionHoy", "pfVentasMes", "pfGastosMes", "pfGananciaMes",
+        "pfPagosEfectivoMes", "pfPagosTarjetaMes", "pfPagosSinpeMes",
         "pfTotalInversionMes"].forEach(id => {
         document.getElementById(id).textContent = "—";
       });
@@ -433,6 +516,7 @@
       document.getElementById("emptyMonth").textContent = "No se recibieron datos de Firestore.";
       document.getElementById("emptyDay").style.display = "block";
       document.getElementById("emptyMonth").style.display = "block";
+      renderCashClosures();
       return;
     }
     day = loadDay();
@@ -467,6 +551,7 @@
       tr.innerHTML = `<td>${escapeHtml(r.product)}</td><td class="num">${r.qty}</td><td class="num money">${CRC(r.total)}</td>`;
       monthBody.appendChild(tr);
     });
+    renderCashClosures();
   }
 
   /* ---------- Cierre del día ---------- */
@@ -579,6 +664,7 @@
       addLine("sales", "Ventas totales", f.ventasHoy, f.ventasMes);
       addLine("cash", "Pagos en efectivo", f.pagosHoy.cash, f.pagosMes.cash);
       addLine("card", "Pagos con tarjeta", f.pagosHoy.card, f.pagosMes.card);
+      addLine("sinpe", "Pagos por SINPE", f.pagosHoy.sinpe, f.pagosMes.sinpe);
       if(f.pagosHoy.unclassified > 0 || f.pagosMes.unclassified > 0){
         addLine("warn", "Ventas sin método de pago registrado", f.pagosHoy.unclassified, f.pagosMes.unclassified);
       }
@@ -604,6 +690,7 @@
           if(!info) return;
           if(info.kind === "cash"){ data.cell.styles.fillColor = [226, 243, 233]; }
           if(info.kind === "card"){ data.cell.styles.fillColor = [226, 236, 250]; }
+          if(info.kind === "sinpe"){ data.cell.styles.fillColor = [234, 230, 250]; }
           if(info.kind === "warn"){ data.cell.styles.fillColor = [246, 239, 222]; }
           if(info.kind === "investment"){ data.cell.styles.fillColor = [236, 244, 238]; }
           if(info.kind === "net" || info.kind === "investment-total"){
@@ -747,14 +834,38 @@
       doc.text(report.monthLabel, left, 27);
 
       const salesByBusinessDate = new Map();
+      const turnsByBusinessDate = new Map();
+      const cashClosures = getCashClosuresForCurrentMonth();
+      const ensureBusinessDate = businessDate => {
+        if(!businessDate) return null;
+        if(!salesByBusinessDate.has(businessDate)) salesByBusinessDate.set(businessDate, []);
+        if(!turnsByBusinessDate.has(businessDate)) turnsByBusinessDate.set(businessDate, new Map());
+        return salesByBusinessDate.get(businessDate);
+      };
+      const addTurnToBusinessDate = (businessDate, shiftId, openedAt) => {
+        ensureBusinessDate(businessDate);
+        const turns = turnsByBusinessDate.get(businessDate);
+        if(!turns || !shiftId) return;
+        const existing = turns.get(shiftId);
+        turns.set(shiftId, {
+          id: shiftId,
+          openedAt: existing ? existing.openedAt || Number(openedAt) || 0 : Number(openedAt) || 0
+        });
+      };
       salesMonth.forEach(sale => {
-        const salesForDate = salesByBusinessDate.get(sale.businessDate) || [];
+        const businessDate = sale.businessDate;
+        const salesForDate = ensureBusinessDate(businessDate);
+        if(!salesForDate) return;
         salesForDate.push(sale);
-        salesByBusinessDate.set(sale.businessDate, salesForDate);
+        addTurnToBusinessDate(businessDate, sale.dayId || "legacy-" + businessDate, sale.openedAt);
       });
 
+      cashClosures.forEach(closure => addTurnToBusinessDate(
+        closure.businessDate, closure.dayId, closure.openedAt
+      ));
+
       let dayTableY = 33;
-      const minimumDayBlockHeight = 50;
+      const minimumDayBlockHeight = 66;
       Array.from(salesByBusinessDate.entries())
         .sort(([dateA], [dateB]) => dateA.localeCompare(dateB))
         .forEach(([businessDate, salesForDate]) => {
@@ -772,34 +883,32 @@
 
           const salesByTurn = new Map();
           salesForDate.forEach(sale => {
-            const turnSales = salesByTurn.get(sale.dayId) || [];
+            const shiftId = sale.dayId || "legacy-" + businessDate;
+            const turnSales = salesByTurn.get(shiftId) || [];
             turnSales.push(sale);
-            salesByTurn.set(sale.dayId, turnSales);
+            salesByTurn.set(shiftId, turnSales);
           });
-          const hasMultipleTurns = salesForDate.every(sale => sale.dayId)
-            && salesByTurn.size > 1;
-          const turns = hasMultipleTurns
-            ? Array.from(salesByTurn.values()).sort((turnA, turnB) => {
-              const firstA = [...turnA].sort((a, b) =>
-                String(a.time || "").localeCompare(String(b.time || ""), "es", { numeric: true })
-                || (Number(a.ts) || 0) - (Number(b.ts) || 0))[0];
-              const firstB = [...turnB].sort((a, b) =>
-                String(a.time || "").localeCompare(String(b.time || ""), "es", { numeric: true })
-                || (Number(a.ts) || 0) - (Number(b.ts) || 0))[0];
-              return String(firstA.time || "").localeCompare(String(firstB.time || ""), "es", { numeric: true })
-                || (Number(firstA.ts) || 0) - (Number(firstB.ts) || 0);
-            })
-            : [salesForDate];
+          const turnMetadata = turnsByBusinessDate.get(businessDate) || new Map();
+          const turns = Array.from(turnMetadata.values())
+            .sort((a, b) => a.openedAt - b.openedAt || String(a.id).localeCompare(String(b.id)))
+            .map(turn => ({ ...turn, sales: salesByTurn.get(turn.id) || [] }));
           const dayBody = [];
-          turns.forEach((turnSales, turnIndex) => {
-            if(hasMultipleTurns){
+          turns.forEach((turn, turnIndex) => {
+            if(turns.length > 1){
               dayBody.push([{
                 content: `Turno ${turnIndex + 1}`,
                 colSpan: 5,
                 styles: { fontStyle: "bold", fillColor: [236, 240, 244], textColor: DARK }
               }]);
             }
-            turnSales.sort((a, b) =>
+            if(!turn.sales.length){
+              dayBody.push([{
+                content: "Sin ventas registradas en este turno.",
+                colSpan: 5,
+                styles: { halign: "center", textColor: [120, 120, 120] }
+              }]);
+            }
+            turn.sales.sort((a, b) =>
               String(a.time || "").localeCompare(String(b.time || ""), "es", { numeric: true })
               || (Number(a.ts) || 0) - (Number(b.ts) || 0))
               .forEach(sale => dayBody.push([
@@ -818,6 +927,33 @@
               "", pdfMoney(sumTotal(salesForDate))]],
             showFoot: "lastPage"
           });
+          const cashCloseRows = cashClosures
+            .filter(closure => closure.businessDate === businessDate)
+            .map((closure, turnIndex) => {
+              const amounts = closure.cashClose && closure.cashClose.amounts || {};
+              const cash = Number(amounts.cash) || 0;
+              const card = Number(amounts.card) || 0;
+              const sinpe = Number(amounts.sinpe) || 0;
+              const turnNumber = turns.findIndex(turn => turn.id === closure.dayId) + 1;
+              return [`Turno ${turnNumber || turnIndex + 1}`, pdfMoney(cash), pdfMoney(card), pdfMoney(sinpe)];
+            });
+          if(cashCloseRows.length){
+            doc.autoTable({
+              startY: doc.lastAutoTable.finalY + 2,
+              margin: { left, right: left },
+              head: [["Caja de cierre · turno", "Efectivo", "Tarjeta", "SINPE"]],
+              body: cashCloseRows,
+              theme: "grid",
+              styles: { font: "helvetica", fontSize: 8, cellPadding: 2, lineColor: [210, 215, 222], lineWidth: 0.2 },
+              headStyles: { fillColor: DARK, textColor: [255, 255, 255], fontStyle: "bold" },
+              columnStyles: {
+                0: { cellWidth: 65 },
+                1: { halign: "right", cellWidth: 36 },
+                2: { halign: "right", cellWidth: 36 },
+                3: { halign: "right", cellWidth: 36 }
+              }
+            });
+          }
           dayTableY = doc.lastAutoTable.finalY + 8;
         });
 
@@ -833,6 +969,57 @@
         theme: "plain",
         styles: { font: "helvetica", fontSize: 9, cellPadding: 2.6, fillColor: DARK, textColor: [255, 255, 255], fontStyle: "bold" },
         columnStyles: { 0: { cellWidth: 128 }, 1: { halign: "right", cellWidth: 46 } }
+      });
+
+      /* --- Cierres de caja ingresados manualmente --- */
+      const cashClosureRows = cashClosures.map(closure => {
+        const amounts = closure.cashClose && closure.cashClose.amounts;
+        const closeTime = Number(closure.closedAt);
+        const closeDate = Number.isFinite(closeTime) && closeTime > 0
+          ? new Date(closeTime).toLocaleString("es-CR", { dateStyle: "short", timeStyle: "short" })
+          : "—";
+        if(!amounts || typeof amounts !== "object"){
+          return [
+            displayBusinessDate(closure.businessDate), closeDate,
+            pdfMoney(0), pdfMoney(0), pdfMoney(0), pdfMoney(0)
+          ];
+        }
+        const cash = Number(amounts.cash) || 0;
+        const card = Number(amounts.card) || 0;
+        const sinpe = Number(amounts.sinpe) || 0;
+        return [
+          displayBusinessDate(closure.businessDate), closeDate,
+          pdfMoney(cash), pdfMoney(card), pdfMoney(sinpe), pdfMoney(cash + card + sinpe)
+        ];
+      });
+      doc.addPage();
+      doc.setTextColor(15, 20, 24);
+      doc.setFont("helvetica", "bold");
+      doc.setFontSize(15);
+      doc.text("Caja de cierre por turno", left, 20);
+      doc.setFont("helvetica", "normal");
+      doc.setFontSize(10);
+      doc.setTextColor(90, 90, 90);
+      doc.text("Importes ingresados manualmente por la persona encargada.", left, 27);
+      doc.autoTable({
+        startY: 32,
+        margin: { left, right: left },
+        head: [["Fecha del turno", "Fecha y hora del cierre", "Efectivo", "Tarjeta", "SINPE", "Total informado"]],
+        body: cashClosureRows.length
+          ? cashClosureRows
+          : [[{ content: "No hay turnos cerrados este mes.", colSpan: 6, styles: { halign: "center", textColor: [120, 120, 120] } }]],
+        theme: "striped",
+        styles: { font: "helvetica", fontSize: 8.5, cellPadding: 2.5 },
+        headStyles: { fillColor: RED, textColor: [255, 255, 255] },
+        alternateRowStyles: { fillColor: [247, 248, 250] },
+        columnStyles: {
+          0: { cellWidth: 24 },
+          1: { cellWidth: 34 },
+          2: { halign: "right", cellWidth: 27 },
+          3: { halign: "right", cellWidth: 27 },
+          4: { halign: "right", cellWidth: 27 },
+          5: { halign: "right", cellWidth: 30 }
+        }
       });
 
       /* --- Detalle: gastos del día --- */
@@ -975,7 +1162,8 @@
       const lines = [
         { kind: "sales", label: "Ventas totales", d: f.ventasHoy, m: f.ventasMes },
         { kind: "cash", label: "Pagos en efectivo", d: f.pagosHoy.cash, m: f.pagosMes.cash },
-        { kind: "card", label: "Pagos con tarjeta", d: f.pagosHoy.card, m: f.pagosMes.card }
+        { kind: "card", label: "Pagos con tarjeta", d: f.pagosHoy.card, m: f.pagosMes.card },
+        { kind: "sinpe", label: "Pagos por SINPE", d: f.pagosHoy.sinpe, m: f.pagosMes.sinpe }
       ];
       if(f.pagosHoy.unclassified > 0 || f.pagosMes.unclassified > 0){
         lines.push({ kind: "warn", label: "Ventas sin método de pago registrado", d: f.pagosHoy.unclassified, m: f.pagosMes.unclassified });
@@ -1024,6 +1212,7 @@
         if(l.kind === "sales"){ bg = "F1F5F8"; bold = true; }
         if(l.kind === "cash"){ bg = "E2F3E9"; color = "1F6B4A"; bold = true; }
         if(l.kind === "card"){ bg = "E2ECFA"; color = "2152A0"; bold = true; }
+        if(l.kind === "sinpe"){ bg = "EAE6FA"; color = "4936A8"; bold = true; }
         if(l.kind === "warn"){ bg = "F6EFDE"; color = "825915"; }
         if(l.kind === "net"){ bold = true; sz = 12; }
         ws["!rows"][r] = { hpt: l.kind === "net" ? 28 : 22 };
@@ -1276,6 +1465,53 @@
       const wsExpensesDay = expenseSheet(expensesToday, expensesTodayTotal, "TOTAL DEL DÍA");
       const wsExpensesMonth = expenseSheet(expensesMonth, expensesMonthTotal, "TOTAL DEL MES");
 
+      const cashClosureHeaders = [
+        "Fecha del turno", "Fecha y hora del cierre", "Efectivo", "Tarjeta", "SINPE", "Total informado"
+      ];
+      const cashClosureRows = getCashClosuresForCurrentMonth().map(closure => {
+        const amounts = closure.cashClose && closure.cashClose.amounts;
+        const closeTime = Number(closure.closedAt);
+        const closeDate = Number.isFinite(closeTime) && closeTime > 0
+          ? new Date(closeTime).toLocaleString("es-CR", { dateStyle: "short", timeStyle: "short" })
+          : "—";
+        if(!amounts || typeof amounts !== "object"){
+          return [displayBusinessDate(closure.businessDate), closeDate, "No registrado", "No registrado", "No registrado", "—"];
+        }
+        const cash = Number(amounts.cash) || 0;
+        const card = Number(amounts.card) || 0;
+        const sinpe = Number(amounts.sinpe) || 0;
+        return [displayBusinessDate(closure.businessDate), closeDate, cash, card, sinpe, cash + card + sinpe];
+      });
+      const cashClosureSheetRows = [
+        cashClosureHeaders,
+        ...(cashClosureRows.length ? cashClosureRows : [["No hay cierres registrados este mes.", "", "", "", "", ""]])
+      ];
+      const wsCashClosures = XLSX.utils.aoa_to_sheet(cashClosureSheetRows);
+      wsCashClosures["!cols"] = [{ wch: 16 }, { wch: 24 }, { wch: 16 }, { wch: 16 }, { wch: 16 }, { wch: 20 }];
+      cashClosureHeaders.forEach((header, column) => {
+        setStyle(wsCashClosures, 0, column, {
+          font: font({ bold: true, color: { rgb: "FFFFFF" } }),
+          fill: fill("B63835"),
+          border: box,
+          alignment: { horizontal: column >= 2 ? "right" : "left", vertical: "center", wrapText: true }
+        });
+      });
+      for(let row = 1; row < cashClosureSheetRows.length; row++){
+        for(let column = 0; column < cashClosureHeaders.length; column++){
+          const isMoney = column >= 2 && typeof cashClosureSheetRows[row][column] === "number";
+          setStyle(wsCashClosures, row, column, {
+            font: font(),
+            border: box,
+            fill: fill(row % 2 === 0 ? "F7F8FA" : "FFFFFF"),
+            numFmt: isMoney ? FMT : undefined,
+            alignment: { horizontal: isMoney ? "right" : "left", vertical: "center" }
+          });
+        }
+      }
+      if(cashClosureRows.length){
+        wsCashClosures["!autofilter"] = { ref: "A1:F" + cashClosureSheetRows.length };
+      }
+
       const wb = XLSX.utils.book_new();
       XLSX.utils.book_append_sheet(wb, ws, "Resumen");
       XLSX.utils.book_append_sheet(wb, wsTurn, "Ventas del turno");
@@ -1283,6 +1519,7 @@
       XLSX.utils.book_append_sheet(wb, wsSalesMonth, "Ventas del mes por día");
       XLSX.utils.book_append_sheet(wb, wsExpensesDay, "Gastos del día");
       XLSX.utils.book_append_sheet(wb, wsExpensesMonth, "Gastos del mes");
+      XLSX.utils.book_append_sheet(wb, wsCashClosures, "Caja de cierre");
       XLSX.writeFile(wb, `volcano-vibes-reporte-${getOpenDay().businessDate}.xlsx`);
     }catch(err){
       console.error("Error al generar el Excel:", err);

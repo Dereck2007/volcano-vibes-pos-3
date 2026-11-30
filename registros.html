@@ -31,7 +31,7 @@
     </svg>
     <div class="brand__text">
       <h1>VOLCANO VIBES</h1>
-      <p>Registros manuales</p>
+      <p>Registros manuales y caja de cierre</p>
     </div>
   </div>
   <nav class="pagenav">
@@ -49,64 +49,30 @@
   <button type="button" id="retryPending" hidden>Reintentar operaciones pendientes</button>
   <button type="button" id="useRemoteData" hidden>Usar Firestore y conservar copia local</button>
 </div>
-<div class="cloud-status manual-cloud-status" id="manualPageStatus" data-state="connecting" role="status" aria-live="polite">
-  <span id="manualPageStatusText">Conectando catálogo e historial…</span>
-</div>
-
 <main class="wrap manual-page">
-  <section class="panel">
+  <section class="panel manual-cash-close-panel">
     <div class="panel__head">
-      <h2>Turno abierto</h2>
-      <p>Los nuevos registros se asignan automáticamente al turno confirmado en Firestore.</p>
+      <h2>Caja de cierre del turno</h2>
+      <p>La persona encargada ingresa manualmente lo que quedó en efectivo, tarjeta y SINPE. Estos montos no se rellenan desde las ventas.</p>
     </div>
-    <div class="manual-shift-summary">
-      <div><span>Fecha del turno</span><strong id="openShiftDate">Esperando Firestore…</strong></div>
-      <div><span>Abierto desde</span><strong id="openShiftTime">—</strong></div>
-      <div><span>Identificador de turno</span><strong id="openShiftId">—</strong></div>
-    </div>
-    <p class="manual-separation-note">Esta sección es independiente: sus registros no se suman a ventas, caja, ganancias, reportes ni PDF.</p>
-  </section>
-
-  <section class="manual-setup-grid">
-    <section class="panel">
-      <div class="panel__head">
-        <h2>Agregar método</h2>
-        <p>El dueño administra el catálogo. Desactivar un método conserva su historial.</p>
-      </div>
-      <form class="manual-form" id="manualMethodForm">
-        <label for="manualMethodName">Nombre del método</label>
-        <div class="manual-inline-form">
-          <input type="text" id="manualMethodName" maxlength="80" placeholder="Ej. Efectivo, SINPE, Datáfono" required>
-          <button type="submit" class="btn btn--charge" id="btnAddMethod">Agregar método</button>
+    <form class="manual-form" id="cashCloseForm">
+      <div class="manual-cash-close-grid">
+        <div>
+          <label for="cashCloseCash">Efectivo (CRC)</label>
+          <input type="number" id="cashCloseCash" min="0" step="1" inputmode="numeric" required>
         </div>
-      </form>
-      <div class="table-wrap">
-        <table id="manualMethodsTable">
-          <thead><tr><th>Método</th><th>Estado</th><th>Acciones</th></tr></thead>
-          <tbody></tbody>
-        </table>
-        <p class="empty-msg" id="emptyManualMethods">Aún no hay métodos. Agrega los que utiliza el negocio.</p>
+        <div>
+          <label for="cashCloseCard">Tarjeta (CRC)</label>
+          <input type="number" id="cashCloseCard" min="0" step="1" inputmode="numeric" required>
+        </div>
+        <div>
+          <label for="cashCloseSinpe">SINPE (CRC)</label>
+          <input type="number" id="cashCloseSinpe" min="0" step="1" inputmode="numeric" required>
+        </div>
       </div>
-    </section>
-
-    <section class="panel">
-      <div class="panel__head">
-        <h2>Nuevo registro</h2>
-        <p>Registra un monto manual separado de las ventas.</p>
-      </div>
-      <form class="manual-form" id="manualEntryForm">
-        <label for="manualEntryMethod">Método</label>
-        <select id="manualEntryMethod" required>
-          <option value="">Selecciona un método</option>
-        </select>
-        <label for="manualEntryAmount">Monto (CRC)</label>
-        <input type="number" id="manualEntryAmount" min="1" step="1" inputmode="numeric" required>
-        <label for="manualEntryDescription">Descripción (opcional)</label>
-        <textarea id="manualEntryDescription" maxlength="300" rows="3" placeholder="Detalle del registro (máximo 300 caracteres)"></textarea>
-        <button type="submit" class="btn btn--charge" id="btnSaveManualEntry">Guardar registro</button>
-      </form>
-      <p class="manual-form-hint" id="manualEntryHint">Agrega y activa al menos un método para registrar montos.</p>
-    </section>
+      <button type="submit" class="btn btn--charge" id="btnSaveCashClose">Guardar caja de cierre</button>
+    </form>
+    <p class="manual-form-hint" id="cashCloseStatus" role="status" aria-live="polite">Aún no se ha guardado un cierre para este turno.</p>
   </section>
 
   <section class="panel">
@@ -124,6 +90,7 @@
         <select id="manualMethodFilter"><option value="">Todos los métodos</option></select>
       </div>
     </div>
+    <p class="manual-form-hint" id="manualHistoryStatus" role="status" aria-live="polite" hidden></p>
     <div class="table-wrap manual-table-wrap">
       <table id="manualTotalsTable">
         <thead><tr><th>Método</th><th>Registros</th><th>Total del turno</th></tr></thead>

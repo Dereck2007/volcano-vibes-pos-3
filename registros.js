@@ -1,29 +1,23 @@
 (function(){
   "use strict";
 
-  const methodsBody = document.querySelector("#manualMethodsTable tbody");
+  const cashCloseForm = document.getElementById("cashCloseForm");
   const entriesBody = document.querySelector("#manualEntriesTable tbody");
   const totalsBody = document.querySelector("#manualTotalsTable tbody");
-  const methodSelect = document.getElementById("manualEntryMethod");
   const methodFilter = document.getElementById("manualMethodFilter");
   const shiftFilter = document.getElementById("manualShiftFilter");
   let methods = [];
   let entries = [];
-  let unsubscribe = null;
-  let subscribed = false;
-  let selectedShiftId = "";
-  let lastOpenShiftId = "";
-  let isAddingMethod = false;
-  let isRegisteringEntry = false;
+  let cashCloseEntries = [];
+  let manualPaymentsSyncError = null;
+  let unsubscribeManualPayments = null;
+  let unsubscribeCashClose = null;
+  let manualPaymentsSubscriptionReady = false;
+  let cashCloseSubscriptionReady = false;
+  let cashCloseSyncError = null;
+  let activeCashCloseShiftId = "";
+  let isSavingCashClose = false;
   let toastTimer = null;
-
-  const money = amount => window.VV.CRC(Number(amount) || 0);
-
-  function displayDate(dateString){
-    if(!/^\d{4}-\d{2}-\d{2}$/.test(String(dateString || ""))) return "—";
-    const [year, month, day] = dateString.split("-").map(Number);
-    return new Date(year, month - 1, day, 12).toLocaleDateString("es-CR");
-  }
 
   function displayDateTime(timestamp){
     const value = Number(timestamp);
@@ -32,26 +26,17 @@
       : "—";
   }
 
+  function displayDate(dateString){
+    if(!/^\d{4}-\d{2}-\d{2}$/.test(String(dateString || ""))) return "—";
+    const [year, month, day] = dateString.split("-").map(Number);
+    return new Date(year, month - 1, day, 12).toLocaleDateString("es-CR");
+  }
+
   function displayTime(timestamp){
     const value = Number(timestamp);
     return Number.isFinite(value) && value > 0
       ? new Date(value).toLocaleTimeString("es-CR", { hour: "2-digit", minute: "2-digit", hourCycle: "h23" })
       : "—";
-  }
-
-  function toast(message){
-    const element = document.getElementById("toast");
-    element.textContent = message;
-    element.classList.add("toast--show");
-    clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => element.classList.remove("toast--show"), 4000);
-  }
-
-  function setStatus(message, state, error){
-    const container = document.getElementById("manualPageStatus");
-    container.dataset.state = state;
-    document.getElementById("manualPageStatusText").textContent =
-      error ? message + " " + (error.message || String(error)) : message;
   }
 
   function addOption(select, value, label){
@@ -93,174 +78,75 @@
     return Array.from(choices.values()).sort((a, b) => b.openedAt - a.openedAt);
   }
 
-  function renderShiftInfo(){
-    const open = window.VV.getOpenDay();
-    const openShiftDate = document.getElementById("openShiftDate");
-    const openShiftTime = document.getElementById("openShiftTime");
-    const openShiftId = document.getElementById("openShiftId");
-    const shiftConfirmed = open && open.id && open.id !== "loading" && Number(open.openedAt) > 0;
-    openShiftDate.textContent = shiftConfirmed ? displayDate(open.businessDate) : "No confirmado";
-    openShiftTime.textContent = shiftConfirmed ? displayDateTime(open.openedAt) : "—";
-    openShiftId.textContent = shiftConfirmed ? open.id : "—";
-    document.getElementById("btnSaveManualEntry").disabled =
-      !shiftConfirmed || !subscribed || !window.VV.isCloudReady()
-      || !methods.some(method => method.active === true) || isRegisteringEntry;
-
-    if(open && open.id && open.id !== "loading" && open.id !== lastOpenShiftId){
-      selectedShiftId = open.id;
-      lastOpenShiftId = open.id;
+  function renderHistory(){
+    const historyStatus = document.getElementById("manualHistoryStatus");
+    if(manualPaymentsSyncError){
+      historyStatus.hidden = false;
+      historyStatus.textContent = "No se pudo sincronizar el historial: "
+        + (manualPaymentsSyncError.message || String(manualPaymentsSyncError));
+    }else if(!manualPaymentsSubscriptionReady){
+      historyStatus.hidden = false;
+      historyStatus.textContent = "Conectando el historial con Firestore…";
+    }else{
+      historyStatus.hidden = true;
+      historyStatus.textContent = "";
     }
-  }
 
-  function renderShiftFilter(){
     const choices = currentShiftChoices();
-    const existing = choices.some(choice => choice.id === selectedShiftId);
-    if(!existing) selectedShiftId = choices.length ? choices[0].id : "";
+    let selectedShiftId = shiftFilter.value;
+    if(!choices.some(choice => choice.id === selectedShiftId)){
+      selectedShiftId = choices.length ? choices[0].id : "";
+    }
     shiftFilter.replaceChildren();
     if(!choices.length){
-      addOption(shiftFilter, "", subscribed ? "No hay turnos disponibles" : "Esperando Firestore…");
+      addOption(shiftFilter, "", manualPaymentsSubscriptionReady
+        ? "No hay turnos disponibles" : "Esperando Firestore…");
       shiftFilter.disabled = true;
-      return;
+    }else{
+      shiftFilter.disabled = false;
+      choices.forEach(shift => {
+        const label = `${shift.isOpen ? "Turno actual" : "Turno anterior"} · ${displayDate(shift.businessDate)} · ${displayTime(shift.openedAt)}`;
+        addOption(shiftFilter, shift.id, label);
+      });
+      shiftFilter.value = selectedShiftId;
     }
-    shiftFilter.disabled = false;
-    choices.forEach(shift => {
-      const state = shift.isOpen ? "Turno actual" : "Turno anterior";
-      const label = `${state} · ${displayDate(shift.businessDate)} · ${displayTime(shift.openedAt)}`;
-      addOption(shiftFilter, shift.id, label);
-    });
-    shiftFilter.value = selectedShiftId;
-  }
 
-  function renderMethodSelectors(){
-    const activeMethods = methods.filter(method => method.active === true)
-      .sort((a, b) => String(a.name).localeCompare(String(b.name), "es"));
-    const selectedEntryMethod = methodSelect.value;
-    methodSelect.replaceChildren();
-    addOption(methodSelect, "", "Selecciona un método");
-    activeMethods.forEach(method => addOption(methodSelect, method.id, method.name));
-    if(activeMethods.some(method => method.id === selectedEntryMethod)){
-      methodSelect.value = selectedEntryMethod;
-    }
-    methodSelect.disabled = activeMethods.length === 0 || !subscribed || !window.VV.isCloudReady();
-    document.getElementById("manualEntryHint").textContent = activeMethods.length
-      ? "El registro quedará asociado al turno que aparece arriba."
-      : "Agrega y activa al menos un método para registrar montos.";
-
-    const selectedFilterMethod = methodFilter.value;
-    const knownMethods = new Map(methods.map(method => [method.id, method.name]));
+    const methodNames = new Map(methods.map(method => [method.id, String(method.name || "Método anterior")]));
     entries.forEach(entry => {
-      if(entry.methodId && !knownMethods.has(entry.methodId)){
-        knownMethods.set(entry.methodId, entry.methodName || "Método anterior");
+      if(entry.methodId && !methodNames.has(entry.methodId)){
+        methodNames.set(entry.methodId, String(entry.methodName || "Método anterior"));
       }
     });
+    const selectedMethodId = methodFilter.value;
     methodFilter.replaceChildren();
     addOption(methodFilter, "", "Todos los métodos");
-    Array.from(knownMethods.entries())
-      .sort((a, b) => String(a[1]).localeCompare(String(b[1]), "es"))
+    Array.from(methodNames.entries())
+      .sort((a, b) => a[1].localeCompare(b[1], "es"))
       .forEach(([id, name]) => addOption(methodFilter, id, name));
-    if(knownMethods.has(selectedFilterMethod)) methodFilter.value = selectedFilterMethod;
-  }
+    if(methodNames.has(selectedMethodId)) methodFilter.value = selectedMethodId;
 
-  function renderMethods(){
-    methodsBody.replaceChildren();
-    const ordered = [...methods].sort((a, b) =>
-      Number(b.active) - Number(a.active) || String(a.name).localeCompare(String(b.name), "es"));
-    ordered.forEach(method => {
-      const row = document.createElement("tr");
-      const nameCell = document.createElement("td");
-      nameCell.textContent = String(method.name || "Método sin nombre");
-      row.appendChild(nameCell);
-
-      const stateCell = document.createElement("td");
-      stateCell.textContent = method.active ? "Activo" : "Inactivo";
-      if(!method.active) stateCell.className = "manual-method-state--inactive";
-      row.appendChild(stateCell);
-
-      const actions = document.createElement("td");
-      actions.className = "manual-method-actions";
-      const renameButton = document.createElement("button");
-      renameButton.type = "button";
-      renameButton.textContent = "Renombrar";
-      renameButton.disabled = !subscribed || !window.VV.isCloudReady();
-      renameButton.addEventListener("click", async () => {
-        const name = window.prompt("Nuevo nombre del método:", String(method.name || ""));
-        if(name === null) return;
-        if(methods.some(item => item.id !== method.id
-          && String(item.name).trim().toLocaleLowerCase("es-CR") === name.trim().toLocaleLowerCase("es-CR"))){
-          toast("Ya existe un método con ese nombre.");
-          return;
-        }
-        try{
-          await window.VV.renameManualPaymentMethod(method.id, name);
-          toast("Nombre del método actualizado.");
-        }catch(err){
-          console.error("No se pudo renombrar el método:", err);
-          toast("No se pudo renombrar el método. " + err.message);
-        }
-      });
-      actions.appendChild(renameButton);
-
-      const activeButton = document.createElement("button");
-      activeButton.type = "button";
-      activeButton.className = method.active ? "manual-method-deactivate" : "";
-      activeButton.textContent = method.active ? "Desactivar" : "Activar";
-      activeButton.disabled = !subscribed || !window.VV.isCloudReady();
-      activeButton.addEventListener("click", async () => {
-        if(method.active && !window.confirm(
-          "¿Desactivar este método? El historial de registros que ya lo usa se conservará."
-        )) return;
-        try{
-          await window.VV.setManualPaymentMethodActive(method.id, !method.active);
-          toast(method.active ? "Método desactivado; su historial se conserva." : "Método activado.");
-        }catch(err){
-          console.error("No se pudo cambiar el estado del método:", err);
-          toast("No se pudo actualizar el método. " + err.message);
-        }
-      });
-      actions.appendChild(activeButton);
-      row.appendChild(actions);
-      methodsBody.appendChild(row);
-    });
-    const empty = document.getElementById("emptyManualMethods");
-    empty.style.display = ordered.length ? "none" : "block";
-    document.getElementById("btnAddMethod").disabled =
-      !subscribed || !window.VV.isCloudReady() || isAddingMethod;
-  }
-
-  function renderRecords(){
-    const shiftId = shiftFilter.value || selectedShiftId;
-    const methodId = methodFilter.value;
-    const selectedEntries = entries.filter(entry => entry.shiftId === shiftId
-      && (!methodId || entry.methodId === methodId))
+    const selectedEntries = entries.filter(entry => entry.shiftId === selectedShiftId
+      && (!methodFilter.value || entry.methodId === methodFilter.value))
       .sort((a, b) => Number(b.recordedAt) - Number(a.recordedAt));
-    const methodTotals = new Map();
+    const totals = new Map();
     selectedEntries.forEach(entry => {
-      const current = methodTotals.get(entry.methodId) || {
-        name: String(entry.methodName || "Método anterior"),
+      const key = entry.methodId || entry.methodName || "unknown";
+      const total = totals.get(key) || {
+        name: String(entry.methodName || methodNames.get(entry.methodId) || "Método anterior"),
         count: 0,
         amount: 0
       };
-      current.count += 1;
-      current.amount += Number(entry.amount) || 0;
-      methodTotals.set(entry.methodId, current);
+      total.count += 1;
+      total.amount += Number(entry.amount) || 0;
+      totals.set(key, total);
     });
 
-    const configuredNames = new Map(methods.map(method => [method.id, method.name]));
-    selectedEntries.forEach(entry => {
-      if(!methodTotals.has(entry.methodId)){
-        methodTotals.set(entry.methodId, {
-          name: String(entry.methodName || configuredNames.get(entry.methodId) || "Método anterior"),
-          count: 0,
-          amount: 0
-        });
-      }
-    });
     totalsBody.replaceChildren();
-    Array.from(methodTotals.values())
-      .sort((a, b) => String(a.name).localeCompare(String(b.name), "es"))
+    Array.from(totals.values())
+      .sort((a, b) => a.name.localeCompare(b.name, "es"))
       .forEach(total => {
         const row = document.createElement("tr");
-        [total.name, String(total.count), money(total.amount)].forEach((value, index) => {
+        [total.name, String(total.count), window.VV.CRC(total.amount)].forEach((value, index) => {
           const cell = document.createElement("td");
           cell.textContent = value;
           if(index > 0) cell.className = "num";
@@ -268,7 +154,7 @@
         });
         totalsBody.appendChild(row);
       });
-    document.getElementById("emptyManualTotals").style.display = methodTotals.size ? "none" : "block";
+    document.getElementById("emptyManualTotals").style.display = totals.size ? "none" : "block";
 
     entriesBody.replaceChildren();
     selectedEntries.forEach(entry => {
@@ -277,8 +163,8 @@
         displayDate(entry.shiftBusinessDate),
         displayTime(entry.shiftOpenedAt),
         displayDateTime(entry.recordedAt),
-        String(entry.methodName || configuredNames.get(entry.methodId) || "Método anterior"),
-        money(entry.amount),
+        String(entry.methodName || methodNames.get(entry.methodId) || "Método anterior"),
+        window.VV.CRC(Number(entry.amount) || 0),
         String(entry.description || ""),
         String(entry.recordedBy || "—")
       ];
@@ -295,131 +181,179 @@
     document.getElementById("emptyManualEntries").style.display = selectedEntries.length ? "none" : "block";
   }
 
-  function render(){
-    renderShiftInfo();
-    renderShiftFilter();
-    renderMethodSelectors();
-    renderMethods();
-    renderRecords();
+  function toast(message){
+    const element = document.getElementById("toast");
+    element.textContent = message;
+    element.classList.add("toast--show");
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => element.classList.remove("toast--show"), 4000);
   }
 
-  document.getElementById("manualMethodForm").addEventListener("submit", async event => {
-    event.preventDefault();
-    if(isAddingMethod) return;
-    const input = document.getElementById("manualMethodName");
-    const name = input.value.trim();
-    if(methods.some(method => String(method.name).trim().toLocaleLowerCase("es-CR")
-      === name.toLocaleLowerCase("es-CR"))){
-      toast("Ya existe un método con ese nombre.");
-      return;
+  function renderCashClose(){
+    const open = window.VV.getOpenDay();
+    const shiftConfirmed = open && open.id && open.id !== "loading" && Number(open.openedAt) > 0;
+    const shiftId = shiftConfirmed ? open.id : "";
+    if(shiftId !== activeCashCloseShiftId){
+      cashCloseForm.reset();
+      cashCloseForm.dataset.dirty = "false";
+      activeCashCloseShiftId = shiftId;
     }
-    const button = document.getElementById("btnAddMethod");
-    isAddingMethod = true;
-    button.disabled = true;
-    try{
-      await window.VV.addManualPaymentMethod(name);
-      input.value = "";
-      toast("Método agregado.");
-    }catch(err){
-      console.error("No se pudo agregar el método:", err);
-      toast("No se pudo agregar el método. " + err.message);
-    }finally{
-      isAddingMethod = false;
-      renderMethods();
+
+    const saved = cashCloseEntries.find(item => item.shiftId === shiftId);
+    const savedAmounts = saved && saved.amounts && typeof saved.amounts === "object"
+      ? saved.amounts : null;
+    if(cashCloseForm.dataset.dirty !== "true"){
+      document.getElementById("cashCloseCash").value = savedAmounts ? String(savedAmounts.cash) : "";
+      document.getElementById("cashCloseCard").value = savedAmounts ? String(savedAmounts.card) : "";
+      document.getElementById("cashCloseSinpe").value = savedAmounts ? String(savedAmounts.sinpe) : "";
     }
+
+    document.getElementById("btnSaveCashClose").disabled =
+      !shiftConfirmed || !cashCloseSubscriptionReady || !window.VV.isCloudReady() || isSavingCashClose;
+    const status = document.getElementById("cashCloseStatus");
+    if(cashCloseSyncError){
+      status.textContent = "No se pudo sincronizar la caja de cierre: "
+        + (cashCloseSyncError.message || String(cashCloseSyncError));
+    }else if(!shiftConfirmed){
+      status.textContent = "Esperando un turno abierto confirmado en Firestore.";
+    }else if(!cashCloseSubscriptionReady){
+      status.textContent = "Conectando la caja de cierre con Firestore…";
+    }else if(isSavingCashClose){
+      status.textContent = "Guardando los importes de cierre en Firestore…";
+    }else if(cashCloseForm.dataset.dirty === "true"){
+      status.textContent = saved
+        ? "Hay cambios sin guardar; el reporte conservará el último cierre guardado."
+        : "Hay importes sin guardar; no aparecerán en el reporte hasta guardarlos.";
+    }else if(saved && savedAmounts){
+      status.textContent = "Guardado manualmente "
+        + displayDateTime(saved.savedAt) + ". La hora oficial será la del cierre del turno.";
+    }else{
+      status.textContent = "Sin cierre guardado para este turno. Si no lo ingresas, no se agregará ningún monto al reporte.";
+    }
+  }
+
+  cashCloseForm.querySelectorAll("input").forEach(input => {
+    input.addEventListener("input", () => {
+      cashCloseForm.dataset.dirty = "true";
+      renderCashClose();
+    });
   });
 
-  document.getElementById("manualEntryForm").addEventListener("submit", async event => {
+  cashCloseForm.addEventListener("submit", async event => {
     event.preventDefault();
-    const button = document.getElementById("btnSaveManualEntry");
-    if(button.disabled || isRegisteringEntry) return;
-    const amount = Number(document.getElementById("manualEntryAmount").value);
-    if(!Number.isSafeInteger(amount) || amount <= 0){
-      toast("El monto debe ser un entero mayor que cero.");
+    const button = document.getElementById("btnSaveCashClose");
+    if(isSavingCashClose || button.disabled) return;
+    const amounts = {
+      cash: Number(document.getElementById("cashCloseCash").value),
+      card: Number(document.getElementById("cashCloseCard").value),
+      sinpe: Number(document.getElementById("cashCloseSinpe").value)
+    };
+    if(Object.values(amounts).some(amount => !Number.isSafeInteger(amount) || amount < 0)){
+      toast("Los tres montos deben ser enteros iguales o mayores que cero.");
       return;
     }
-    if(!methodSelect.value){
-      toast("Selecciona un método de pago activo.");
-      return;
-    }
+
     const shift = window.VV.getOpenDay();
-    isRegisteringEntry = true;
-    button.disabled = true;
+    isSavingCashClose = true;
+    renderCashClose();
     try{
-      await window.VV.registerManualPaymentEntry({
-        methodId: methodSelect.value,
-        amount,
-        description: document.getElementById("manualEntryDescription").value,
-        expectedShiftId: shift.id
+      const saved = await window.VV.saveCashCloseAmounts({
+        expectedShiftId: shift.id,
+        amounts
       });
-      event.target.reset();
-      toast("Registro guardado en el turno abierto.");
+      cashCloseEntries = cashCloseEntries.filter(item => item.shiftId !== saved.shiftId).concat(saved);
+      cashCloseForm.dataset.dirty = "false";
+      toast("Caja de cierre guardada para el turno actual.");
     }catch(err){
-      console.error("No se pudo guardar el registro manual:", err);
-      toast("No se pudo guardar el registro. " + err.message);
+      console.error("No se pudo guardar la caja de cierre:", err);
+      toast("No se pudo guardar la caja de cierre. " + err.message);
     }finally{
-      isRegisteringEntry = false;
-      render();
+      isSavingCashClose = false;
+      renderCashClose();
     }
   });
 
-  shiftFilter.addEventListener("change", () => {
-    selectedShiftId = shiftFilter.value;
-    renderRecords();
-  });
-  methodFilter.addEventListener("change", renderRecords);
   function handleCloudChange(){
-    render();
-    if(window.VV.isCloudReady() && !unsubscribe) start();
+    renderCashClose();
+    renderHistory();
+    if(window.VV.isCloudReady() && (!unsubscribeCashClose || !unsubscribeManualPayments)) start();
   }
+
   window.addEventListener("vv:cloud-sync", handleCloudChange);
   window.addEventListener("vv:cloud-status", handleCloudChange);
   window.addEventListener("pagehide", dispose);
 
   function dispose(){
-    if(unsubscribe){
-      unsubscribe();
-      unsubscribe = null;
+    if(unsubscribeManualPayments){
+      unsubscribeManualPayments();
+      unsubscribeManualPayments = null;
     }
-    subscribed = false;
+    if(unsubscribeCashClose){
+      unsubscribeCashClose();
+      unsubscribeCashClose = null;
+    }
+    manualPaymentsSubscriptionReady = false;
+    cashCloseSubscriptionReady = false;
   }
 
   function start(){
-    if(unsubscribe) return true;
+    if(unsubscribeCashClose && unsubscribeManualPayments) return true;
+    dispose();
+    cashCloseSyncError = null;
+    manualPaymentsSyncError = null;
     if(!window.VV.isCloudReady()){
-      setStatus("Firestore no está listo. No se guardarán registros hasta conectar.", "error");
-      render();
+      renderCashClose();
       return false;
     }
     try{
-      unsubscribe = window.VV.subscribeManualPayments(data => {
+      unsubscribeManualPayments = window.VV.subscribeManualPayments(data => {
         methods = data.methods;
         entries = data.entries;
-        subscribed = true;
-        setStatus("Registros y métodos sincronizados en tiempo real con Firestore.", "loaded");
-        render();
+        manualPaymentsSubscriptionReady = true;
+        manualPaymentsSyncError = null;
+        renderHistory();
       }, err => {
-        if(unsubscribe){
-          unsubscribe();
-          unsubscribe = null;
+        if(unsubscribeManualPayments){
+          unsubscribeManualPayments();
+          unsubscribeManualPayments = null;
         }
-        subscribed = false;
-        setStatus("No se pudieron leer los registros en Firestore.", "error", err);
+        manualPaymentsSubscriptionReady = false;
+        manualPaymentsSyncError = err;
         console.error("Error en el historial manual:", err);
-        render();
+        renderHistory();
       });
-      setStatus("Conectando el catálogo y el historial con Firestore…", "connecting");
-      render();
+      unsubscribeCashClose = window.VV.subscribeCashCloseEntries(data => {
+        cashCloseEntries = data;
+        cashCloseSubscriptionReady = true;
+        cashCloseSyncError = null;
+        renderCashClose();
+      }, err => {
+        if(unsubscribeCashClose){
+          unsubscribeCashClose();
+          unsubscribeCashClose = null;
+        }
+        cashCloseSubscriptionReady = false;
+        cashCloseSyncError = err;
+        console.error("Error en los cierres de caja:", err);
+        renderCashClose();
+      });
+      renderHistory();
+      renderCashClose();
       return true;
     }catch(err){
-      subscribed = false;
-      setStatus("No se pudieron iniciar los listeners de Firestore.", "error", err);
-      console.error("No se pudo iniciar el módulo de registros manuales:", err);
-      render();
+      dispose();
+      cashCloseSyncError = err;
+      manualPaymentsSyncError = err;
+      console.error("No se pudieron iniciar los listeners de registros y caja de cierre:", err);
+      renderCashClose();
+      renderHistory();
       return false;
     }
   }
 
   window.VVManualPayments = { start, dispose };
-  render();
+  renderCashClose();
+  renderHistory();
+  shiftFilter.addEventListener("change", renderHistory);
+  methodFilter.addEventListener("change", renderHistory);
 })();

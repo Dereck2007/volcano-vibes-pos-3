@@ -109,30 +109,42 @@
   /* ---------- Modal de cobro ---------- */
   const payOverlay = document.getElementById("payOverlay");
   const modalTotal = document.getElementById("modalTotal");
+  const payMethodSelection = document.getElementById("payMethodSelection");
+  const paySplitSelection = document.getElementById("paySplitSelection");
+  const splitAmountInputs = {
+    cash: document.getElementById("splitCashAmount"),
+    card: document.getElementById("splitCardAmount"),
+    sinpe: document.getElementById("splitSinpeAmount")
+  };
+  const splitStatus = document.getElementById("splitPaymentStatus");
 
   document.getElementById("btnCobrar").addEventListener("click", () => {
     if(cart.length === 0){ toast("Agrega al menos un producto a la orden."); return; }
     modalTotal.textContent = CRC(totals().total);
+    payMethodSelection.hidden = false;
+    paySplitSelection.hidden = true;
+    Object.values(splitAmountInputs).forEach(input => { input.value = ""; });
+    updateSplitPaymentStatus();
     payOverlay.hidden = false;
   });
 
-  /* Cobro directo: registra la venta de inmediato (efectivo o tarjeta) y limpia el carrito. */
+  /* Registra el pago en Firestore solo después de validar la forma de pago. */
   let isCharging = false;
-  async function cobrar(method){
+  async function cobrar(method, paymentAmounts){
     if(cart.length === 0 || isCharging) return;
     const { subtotal, iva, total } = totals();
-    const buttons = [document.getElementById("btnPayCash"), document.getElementById("btnPayCard")];
+    const buttons = [...payOverlay.querySelectorAll("button")];
+    const receiptPaymentAmounts = paymentAmounts || { [method]: total };
     isCharging = true;
     buttons.forEach(button => { button.disabled = true; });
     try{
-      const invoiceNumber = await registerSale(cart, method);
-      fillTicket({ subtotal, iva, total, cash: total, change: 0, invoiceNumber });
+      const invoiceNumber = await registerSale(cart, method, undefined, undefined, paymentAmounts);
+      fillTicket({ subtotal, iva, total, paymentAmounts: receiptPaymentAmounts, invoiceNumber });
       payOverlay.hidden = true;
       cart = [];
       renderCart();
-      toast(method === "cash"
-        ? "Venta cobrada en efectivo correctamente \u2713"
-        : "Venta cobrada con tarjeta correctamente \u2713");
+      const labels = { cash: "efectivo", card: "tarjeta", sinpe: "SINPE", split: "métodos combinados" };
+      toast("Venta cobrada con " + labels[method] + " correctamente \u2713");
     }catch(err){
       toast("No se confirmó la venta en Firestore. " + (err.message || "Reintenta sin vaciar el carrito."));
     }finally{
@@ -143,14 +155,81 @@
 
   document.getElementById("btnPayCash").addEventListener("click", () => cobrar("cash"));
   document.getElementById("btnPayCard").addEventListener("click", () => cobrar("card"));
+  document.getElementById("btnPaySinpe").addEventListener("click", () => cobrar("sinpe"));
+  document.getElementById("btnPaySplit").addEventListener("click", () => {
+    payMethodSelection.hidden = true;
+    paySplitSelection.hidden = false;
+    Object.values(splitAmountInputs).forEach(input => { input.value = ""; });
+    updateSplitPaymentStatus();
+  });
+  Object.values(splitAmountInputs).forEach(input => {
+    input.addEventListener("input", updateSplitPaymentStatus);
+  });
+  document.getElementById("btnConfirmSplitPayment").addEventListener("click", () => {
+    const validation = getSplitPayment();
+    if(!validation.valid){
+      toast(validation.message);
+      return;
+    }
+    cobrar("split", validation.amounts);
+  });
+  document.getElementById("btnBackToPaymentMethods").addEventListener("click", () => {
+    paySplitSelection.hidden = true;
+    payMethodSelection.hidden = false;
+  });
 
   document.getElementById("btnCancelPayMethod").addEventListener("click", () => {
     payOverlay.hidden = true;
   });
   payOverlay.addEventListener("click", e => { if(e.target === payOverlay) payOverlay.hidden = true; });
 
+  function getSplitPayment(){
+    const total = totals().total;
+    const amounts = {};
+    for(const [method, input] of Object.entries(splitAmountInputs)){
+      const rawValue = input.value.trim();
+      const amount = rawValue === "" ? 0 : Number(rawValue);
+      if(!Number.isSafeInteger(amount) || amount < 0){
+        return { valid: false, message: "Cada monto debe ser un entero igual o mayor que cero." };
+      }
+      amounts[method] = amount;
+    }
+    const usedMethods = Object.values(amounts).filter(amount => amount > 0).length;
+    if(usedMethods < 2){
+      return { valid: false, message: "Ingresa montos en al menos dos métodos de pago." };
+    }
+    const remaining = total - Object.values(amounts).reduce((sum, amount) => sum + amount, 0);
+    if(remaining !== 0){
+      return {
+        valid: false,
+        message: remaining > 0
+          ? "Falta distribuir " + CRC(remaining) + "."
+          : "Los montos exceden el total por " + CRC(Math.abs(remaining)) + "."
+      };
+    }
+    return { valid: true, amounts, message: "La suma coincide con el total." };
+  }
+
+  function updateSplitPaymentStatus(){
+    const total = totals().total;
+    const amounts = Object.values(splitAmountInputs).map(input =>
+      input.value.trim() === "" ? 0 : Number(input.value)
+    );
+    const allValid = amounts.every(amount => Number.isSafeInteger(amount) && amount >= 0);
+    const remaining = allValid ? total - amounts.reduce((sum, amount) => sum + amount, 0) : NaN;
+    const validation = allValid ? getSplitPayment() : { valid: false, message: "Ingresa montos enteros iguales o mayores que cero." };
+    const remainingElement = document.getElementById("splitRemainingAmount");
+    remainingElement.textContent = Number.isFinite(remaining)
+      ? remaining >= 0 ? CRC(remaining) : "Excede por " + CRC(Math.abs(remaining))
+      : "—";
+    splitStatus.textContent = validation.message;
+    splitStatus.classList.toggle("split-payment-status--error", !validation.valid);
+    splitStatus.classList.toggle("split-payment-status--valid", validation.valid);
+    document.getElementById("btnConfirmSplitPayment").disabled = !validation.valid || isCharging;
+  }
+
   /* ---------- Plantilla de factura simple ---------- */
-  function fillTicket({ subtotal, iva, total, cash, change, invoiceNumber }){
+  function fillTicket({ subtotal, iva, total, paymentAmounts, invoiceNumber }){
     const now = new Date();
     document.getElementById("tkNombre").textContent = NEGOCIO.nombre;
     document.getElementById("tkFecha").textContent = now.toLocaleDateString("es-CR", {
@@ -173,8 +252,21 @@
     document.getElementById("tkSubtotal").textContent = CRC(subtotal);
     document.getElementById("tkIva").textContent = CRC(iva);
     document.getElementById("tkTotal").textContent = CRC(total);
-    document.getElementById("tkEfectivo").textContent = CRC(cash);
-    document.getElementById("tkCambio").textContent = CRC(change);
+    const paymentLabels = { cash: "Efectivo (CRC)", card: "Tarjeta", sinpe: "SINPE" };
+    const paymentDetails = document.getElementById("tkPaymentDetails");
+    paymentDetails.replaceChildren();
+    Object.entries(paymentAmounts).forEach(([method, amount]) => {
+      if(!paymentLabels[method] || amount <= 0) return;
+      const line = document.createElement("div");
+      line.className = "ticket-print__line";
+      const label = document.createElement("span");
+      label.textContent = paymentLabels[method] + ":";
+      const value = document.createElement("span");
+      value.textContent = CRC(amount);
+      line.append(label, value);
+      paymentDetails.appendChild(line);
+    });
+    document.getElementById("tkCambio").textContent = CRC(0);
   }
 
   /* ---------- Toast ---------- */

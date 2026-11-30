@@ -93,6 +93,9 @@
       <div class="profit-col">
         <span class="profit-col__label">Hoy</span>
         <div class="profit-row"><span>Ventas</span><span id="pfVentasHoy">&#8353;0</span></div>
+        <div class="profit-row"><span>Pagos en efectivo</span><span id="pfPagosEfectivoHoy">&#8353;0</span></div>
+        <div class="profit-row"><span>Pagos con tarjeta</span><span id="pfPagosTarjetaHoy">&#8353;0</span></div>
+        <div class="profit-row"><span>Pagos por SINPE</span><span id="pfPagosSinpeHoy">&#8353;0</span></div>
         <div class="profit-row"><span>Gastos</span><span id="pfGastosHoy">&#8353;0</span></div>
         <div class="profit-row profit-row--net"><span>Ganancia neta</span><span id="pfGananciaHoy">&#8353;0</span></div>
         <div class="profit-row"><span>(+) Aportes de inversión</span><span id="pfAportesHoy">&#8353;0</span></div>
@@ -101,6 +104,9 @@
       <div class="profit-col">
         <span class="profit-col__label">Este mes</span>
         <div class="profit-row"><span>Ventas</span><span id="pfVentasMes">&#8353;0</span></div>
+        <div class="profit-row"><span>Pagos en efectivo</span><span id="pfPagosEfectivoMes">&#8353;0</span></div>
+        <div class="profit-row"><span>Pagos con tarjeta</span><span id="pfPagosTarjetaMes">&#8353;0</span></div>
+        <div class="profit-row"><span>Pagos por SINPE</span><span id="pfPagosSinpeMes">&#8353;0</span></div>
         <div class="profit-row"><span>Gastos</span><span id="pfGastosMes">&#8353;0</span></div>
         <div class="profit-row profit-row--net"><span>Ganancia neta</span><span id="pfGananciaMes">&#8353;0</span></div>
         <div class="profit-row"><span>(+) Aportes de inversión</span><span id="pfAportesMes">&#8353;0</span></div>
@@ -172,6 +178,20 @@
         <tbody></tbody>
       </table>
       <p class="empty-msg" id="emptyMonth">Todavía no hay ventas acumuladas este mes.</p>
+    </div>
+  </section>
+
+  <section class="panel" id="panelCashClosures">
+    <div class="panel__head">
+      <h2>Caja de cierre por turno</h2>
+      <p>Montos ingresados manualmente en Registros manuales, asociados a la fecha y hora del cierre. No modifican las ventas ni la ganancia.</p>
+    </div>
+    <div class="table-wrap">
+      <table id="tableCashClosures">
+        <thead><tr><th>Fecha del turno</th><th>Fecha y hora del cierre</th><th>Efectivo</th><th>Tarjeta</th><th>SINPE</th><th>Total informado</th></tr></thead>
+        <tbody></tbody>
+      </table>
+      <p class="empty-msg" id="emptyCashClosures">No hay cierres registrados este mes.</p>
     </div>
   </section>
 

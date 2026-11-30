@@ -25,6 +25,7 @@ En vez de abrir una ventana nueva (`window.open`) y escribirle el tiquete despu�
 - El documento compartido conserva la ruta existente `volcano_vibes/admin`; las ventas históricas guardan el nombre y precio del producto como parte de cada fila, por lo que quitar un producto del catálogo no borra ventas anteriores.
 - `localStorage` conserva una caché del último estado remoto y una cola de operaciones pendientes (`vv_pending_operations`). Un cobro o gasto solo se confirma en pantalla cuando la transacción remota se confirma. Si el resultado de una operación queda incierto, se conserva el carrito y puede reintentarse con el mismo identificador para evitar duplicados.
 - El catálogo y los insumos se leen de Firestore. Al iniciar, la aplicación sincroniza `vv_products` con el catálogo definido en `store.js`, así se reflejan cambios de precios, productos agregados y productos eliminados incluso si Firestore ya tenía un catálogo anterior. Si `vv_supplies` no existe en un documento ya creado, lo agrega de forma aditiva. La sincronización del catálogo solo modifica `vv_products`; no modifica ventas, gastos, cierres ni turnos existentes.
+- El cobro acepta efectivo, tarjeta, SINPE o pago combinado. En el combinado se distribuye el total entre dos o tres métodos y la suma debe coincidir exactamente con el total; el detalle se guarda en cada línea de la venta para que las cifras por método sean correctas en el resumen financiero, PDF y Excel. Las ventas anteriores no se modifican.
 
 ## Cómo funciona la pantalla de Gastos
 - Los gastos usan campos separados (`vv_expense_day` y `vv_expense_archive`) en el estado compartido de Firestore; no se mezclan con los registros de venta.
@@ -44,10 +45,11 @@ En "Ventas y reportes" ahora hay un panel **Resumen financiero** que resta los g
 - Las fechas se serializan como `Timestamp` en Firestore y el ID del documento es el ID estable del aporte. Esta función no agrega autenticación, roles ni reglas de Firestore; las reglas ya configuradas deben permitir leer, crear y actualizar los documentos de la subcolección.
 
 ## Registros manuales por turno
-- En **Registros manuales**, se configura un catálogo de métodos de cobro y se registran montos enteros positivos junto con una descripción opcional. Los métodos pueden renombrarse o desactivarse; los registros históricos no se eliminan.
-- Cada nuevo registro se asocia al turno abierto confirmado en Firestore, incluyendo la fecha del turno, su hora de apertura y la hora del registro. El historial se escucha en tiempo real y se puede filtrar por turno y método; al cerrar un turno, sus registros permanecen consultables.
-- Los totales son solo informativos: no se agregan a ventas, caja, ganancias, reportes ni PDF.
-- Los métodos y registros se guardan en las subcolecciones `volcano_vibes/admin/metodos_cobro` y `volcano_vibes/admin/registros_manuales`. Esta función no crea reglas ni habilita Firebase Authentication; el acceso depende de la configuración actual de Firestore.
+- La pantalla **Registros manuales** conserva el **Historial de registros** de solo lectura, con filtros por turno y método, totales por método y detalle. El historial se sincroniza en tiempo real.
+- Se quitaron de esta pantalla el formulario de catálogo de métodos y el formulario para crear registros manuales. Los documentos históricos de `metodos_cobro` y `registros_manuales` se conservan y siguen disponibles en el historial; no se eliminan.
+- El formulario **Caja de cierre del turno** permite ingresar manualmente los importes finales de efectivo, tarjeta y SINPE. No precarga importes desde las ventas; en el reporte de pantalla, los turnos sin captura indican "No registrado".
+- Los importes de cierre se asocian al turno actual y el reporte usa la fecha y hora del cierre efectivo.
+- La caja de cierre se conserva en `volcano_vibes/admin/cierres_caja` y, al cerrar el turno, su información manual se copia al registro de cierre existente. En el PDF, efectivo, tarjeta y SINPE aparecen en un cuadro debajo del total diario solo para turnos cerrados; si un turno cerrado no tiene importes guardados, se muestran en CRC 0. También aparece al final del reporte y en las exportaciones PDF/Excel, sin alterar ventas ni ganancias.
 
 ## Inicio de sesión (usuario y contraseña)
 El login solo se pide una vez, al entrar por `index.html` (Punto de venta) — de ahí en adelante puedes moverte a Gastos y a Ventas y reportes sin que te lo vuelvan a pedir.

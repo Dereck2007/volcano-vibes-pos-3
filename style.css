@@ -639,6 +639,8 @@ td.money{ color: var(--gold); font-weight: 700; }
   padding: 24px;
   width: 100%;
   max-width: 360px;
+  max-height: 90vh;
+  overflow-y: auto;
 }
 .modal h3{ margin: 0 0 10px; font-family: var(--font-display); font-weight: 400; color: var(--gold); font-size: 19px; }
 .modal__total{ margin: 0 0 16px; font-size: 14px; color: var(--text-dim); }
@@ -680,6 +682,16 @@ td.money{ color: var(--gold); font-weight: 700; }
   border: 1px solid #2d7df5;
   color: #fff;
 }
+#btnPaySinpe{
+  background: linear-gradient(120deg, #6b55db, #4732ad);
+  border: 1px solid #6b55db;
+  color: #fff;
+}
+#btnPaySplit{ color: var(--gold); }
+.split-payment-total{ margin: 0 0 8px; color: var(--text-dim); font-size: 13px; }
+.split-payment-total strong{ color: var(--text); }
+.split-payment-status{ min-height: 18px; margin: 0 0 12px; color: #ff8d8d; font-size: 12px; }
+.split-payment-status--valid{ color: var(--lime); }
 #btnCancelPayMethod,
 #btnCancelPay{
   background: linear-gradient(120deg, #e54848, #b52a2a);
@@ -836,6 +848,13 @@ td.money{ color: var(--gold); font-weight: 700; }
 .manual-inline-form .btn{ flex: 0 0 auto; }
 .manual-form > .btn{ align-self: flex-start; }
 .manual-form-hint{ margin: 8px 0 0; }
+.manual-cash-close-grid{
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+.manual-cash-close-grid > div{ display: flex; flex-direction: column; gap: 6px; }
+.manual-cash-close-panel .manual-form{ margin-bottom: 8px; }
 .manual-method-actions{ white-space: nowrap; }
 .manual-method-actions button{
   border: 1px solid var(--line);
@@ -872,6 +891,9 @@ td.money{ color: var(--gold); font-weight: 700; }
   .manual-setup-grid{ grid-template-columns: 1fr; }
   .manual-inline-form{ flex-direction: column; }
   .manual-inline-form .btn{ align-self: flex-start; }
+}
+@media (max-width: 560px){
+  .manual-cash-close-grid{ grid-template-columns: 1fr; }
 }
 
 /* ---------- Login ---------- */

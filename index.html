@@ -92,7 +92,26 @@
         <button class="btn btn--ghost" id="btnPayCard" type="button">TARJETA</button>
       </div>
       <div class="modal__actions">
+        <button class="btn btn--ghost" id="btnPaySinpe" type="button">SINPE</button>
+        <button class="btn btn--ghost" id="btnPaySplit" type="button">PAGO COMBINADO</button>
+      </div>
+      <div class="modal__actions">
         <button class="btn btn--ghost" id="btnCancelPayMethod" type="button">Cancelar</button>
+      </div>
+    </div>
+    <div id="paySplitSelection" hidden>
+      <p>Distribuya el total entre dos o más métodos.</p>
+      <label for="splitCashAmount">Efectivo (CRC)</label>
+      <input type="number" id="splitCashAmount" min="0" step="1" inputmode="numeric" placeholder="0">
+      <label for="splitCardAmount">Tarjeta (CRC)</label>
+      <input type="number" id="splitCardAmount" min="0" step="1" inputmode="numeric" placeholder="0">
+      <label for="splitSinpeAmount">SINPE (CRC)</label>
+      <input type="number" id="splitSinpeAmount" min="0" step="1" inputmode="numeric" placeholder="0">
+      <p class="split-payment-total">Restante: <strong id="splitRemainingAmount">—</strong></p>
+      <p class="split-payment-status" id="splitPaymentStatus" role="status" aria-live="polite"></p>
+      <div class="modal__actions">
+        <button class="btn btn--charge" id="btnConfirmSplitPayment" type="button" disabled>Confirmar pago</button>
+        <button class="btn btn--ghost" id="btnBackToPaymentMethods" type="button">Volver</button>
       </div>
     </div>
   </div>
@@ -117,7 +136,7 @@
   <div class="ticket-print__line"><span>Descuento</span><span>&#8353;0</span></div>
   <div class="ticket-print__line ticket-print__line--total"><span>Total:</span><span id="tkTotal"></span></div>
   <div class="ticket-print__rule"></div>
-  <div class="ticket-print__line"><span>Efectivo (CRC)</span><span id="tkEfectivo"></span></div>
+  <div id="tkPaymentDetails"></div>
   <div class="ticket-print__line"><span>Cambio:</span><span id="tkCambio"></span></div>
   <div class="ticket-print__rule"></div>
   <div class="ticket-print__center">&iexcl;Gracias por su compra!</div>

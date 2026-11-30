@@ -912,7 +912,13 @@ window.VV = (function(){
     if(!window.confirm("Se intentará confirmar " + pending.length + " operación(es) usando sus identificadores idempotentes. ¿Continuar?")) return;
     for(const operation of pending){
       if(operation.type === "sale"){
-        await registerSale(operation.payload.lines, operation.payload.paymentMethod, operation.id, operation.payload.dayId);
+        await registerSale(
+          operation.payload.lines,
+          operation.payload.paymentMethod,
+          operation.id,
+          operation.payload.dayId,
+          operation.payload.paymentAmounts
+        );
       }else if(operation.type === "expense"){
         await registerExpense(operation.payload.lines, operation.id, operation.payload.dayId);
       }
@@ -942,7 +948,7 @@ window.VV = (function(){
         const latest = normalizedState(snapshot.data());
         const validationError = cloudStateValidationError(latest);
         if(validationError) throw validationError;
-        const { state, result: operationResult, changed } = mutator(latest);
+        const { state, result: operationResult, changed } = await mutator(latest, transaction);
         if(changed){
           const patch = cloudPatch(state, latest);
           if(!Object.keys(patch).length) return { state: latest, result: operationResult };
@@ -1119,14 +1125,38 @@ window.VV = (function(){
   }
 
   /* ---------- Registrar una venta cobrada (líneas del carrito) ---------- */
-  async function registerSale(cartLines, paymentMethod, existingOperationId, originalDayId){
-    if(paymentMethod !== "cash" && paymentMethod !== "card"){
-      throw new TypeError("El método de pago debe ser cash o card.");
+  async function registerSale(cartLines, paymentMethod, existingOperationId, originalDayId, paymentAmounts){
+    if(!["cash", "card", "sinpe", "split"].includes(paymentMethod)){
+      throw new TypeError("El método de pago no es válido.");
     }
     requireCloudReady();
     const lines = cartLines.map(item => ({ id: item.id, name: item.name, price: item.price, qty: item.qty }));
+    let normalizedPaymentAmounts;
+    if(paymentMethod === "split"){
+      const total = lines.reduce((sum, item) => sum + item.price * item.qty, 0);
+      const amounts = paymentAmounts || {};
+      normalizedPaymentAmounts = {
+        cash: Number(amounts.cash),
+        card: Number(amounts.card),
+        sinpe: Number(amounts.sinpe)
+      };
+      if(Object.values(normalizedPaymentAmounts).some(amount => !Number.isSafeInteger(amount) || amount < 0)){
+        throw new TypeError("Los montos combinados deben ser enteros iguales o mayores que cero.");
+      }
+      if(Object.values(normalizedPaymentAmounts).filter(amount => amount > 0).length < 2){
+        throw new TypeError("El pago combinado debe usar al menos dos métodos.");
+      }
+      if(Object.values(normalizedPaymentAmounts).reduce((sum, amount) => sum + amount, 0) !== total){
+        throw new TypeError("La suma de los métodos debe ser exactamente igual al total de la venta.");
+      }
+    }
     const expectedDayId = originalDayId || getOpenDay().id;
-    const payload = { lines, paymentMethod, dayId: expectedDayId };
+    const payload = {
+      lines,
+      paymentMethod,
+      dayId: expectedDayId,
+      ...(normalizedPaymentAmounts ? { paymentAmounts: normalizedPaymentAmounts } : {})
+    };
     const operationId = existingOperationId || persistPendingOperation("sale", payload);
     const now = new Date();
     const hora = now.toLocaleTimeString("es-CR", {
@@ -1150,6 +1180,7 @@ window.VV = (function(){
           id: operationId + "-" + index, operationId, invoiceNumber: invoice,
           time: hora, ts: now.getTime(), createdAt: now.toISOString(), dayId: openDay.id,
           businessDate: openDay.businessDate, paymentMethod,
+          ...(normalizedPaymentAmounts ? { paymentAmounts: normalizedPaymentAmounts } : {}),
           product: item.name, qty: item.qty, unit: item.price, total: item.qty * item.price
         }));
         const next = {
@@ -1451,13 +1482,16 @@ window.VV = (function(){
     requireCloudReady();
     const dayId = expectedDayId || getOpenDay().id;
     const closedAt = Date.now();
-    return transactCloud(state => {
+    return transactCloud(async (state, transaction) => {
       if(state.vv_openDay.id !== dayId){
         throw new Error("El turno cambió en otro dispositivo. Actualiza la pantalla antes de cerrar.");
       }
       const closures = Array.isArray(state.vv_closures) ? [...state.vv_closures] : [];
       const alreadyClosed = closures.find(item => item.dayId === dayId);
       if(alreadyClosed) return { state, result: alreadyClosed, changed: false };
+      const cashCloseReference = cloudRef.collection(CASH_CLOSES).doc(dayId);
+      const cashCloseSnapshot = await transaction.get(cashCloseReference);
+      const savedCashClose = cashCloseSnapshot.exists ? cashCloseSnapshot.data() || {} : null;
       const daySales = state.vv_day_sales && Array.isArray(state.vv_day_sales.items)
         ? state.vv_day_sales.items.filter(item => item.dayId === dayId) : [];
       const dayExpenses = state.vv_expense_day && Array.isArray(state.vv_expense_day.items)
@@ -1469,7 +1503,14 @@ window.VV = (function(){
       const closure = {
         dayId, businessDate: state.vv_openDay.businessDate, openedAt: state.vv_openDay.openedAt,
         closedAt, totalSales, totalExpenses, net: totalSales - totalExpenses,
-        dishes: sales.reduce((sum, item) => sum + (Number(item.qty) || 0), 0)
+        dishes: sales.reduce((sum, item) => sum + (Number(item.qty) || 0), 0),
+        ...(savedCashClose ? {
+          cashClose: {
+            amounts: savedCashClose.amounts,
+            savedAt: manualPaymentMillis(savedCashClose.savedAt),
+            recordedBy: String(savedCashClose.recordedBy || "")
+          }
+        } : {})
       };
       const archiveIds = new Set((state.vv_archive || []).map(item => item.id).filter(Boolean));
       const expenseArchiveIds = new Set((state.vv_expense_archive || []).map(item => item.id).filter(Boolean));
@@ -1511,6 +1552,7 @@ window.VV = (function(){
   /* ---------- Registros manuales independientes de ventas e informes ---------- */
   const MANUAL_PAYMENT_METHODS = "metodos_cobro";
   const MANUAL_PAYMENT_ENTRIES = "registros_manuales";
+  const CASH_CLOSES = "cierres_caja";
 
   function manualPaymentMillis(value){
     if(value && typeof value.toMillis === "function") return value.toMillis();
@@ -1565,6 +1607,87 @@ window.VV = (function(){
       active = false;
       unsubscribeMethods();
       unsubscribeEntries();
+    };
+  }
+
+  function subscribeCashCloseEntries(onData, onError){
+    requireCloudReady();
+    if(typeof onData !== "function") throw new TypeError("Se requiere una función para recibir los cierres de caja.");
+    let active = true;
+    const unsubscribe = cloudRef.collection(CASH_CLOSES).onSnapshot(snapshot => {
+      if(!active) return;
+      const entries = snapshot.docs.map(doc => {
+        const data = doc.data() || {};
+        return {
+          ...data,
+          shiftId: data.shiftId || doc.id,
+          shiftOpenedAt: manualPaymentMillis(data.shiftOpenedAt),
+          savedAt: manualPaymentMillis(data.savedAt)
+        };
+      });
+      onData(entries);
+    }, error => {
+      if(active && typeof onError === "function") onError(error);
+    });
+    return () => {
+      active = false;
+      unsubscribe();
+    };
+  }
+
+  async function saveCashCloseAmounts({ expectedShiftId, amounts }){
+    requireCloudReady();
+    const normalizedAmounts = {
+      cash: Number(amounts && amounts.cash),
+      card: Number(amounts && amounts.card),
+      sinpe: Number(amounts && amounts.sinpe)
+    };
+    if(Object.values(normalizedAmounts).some(amount => !Number.isSafeInteger(amount) || amount < 0)){
+      throw new TypeError("Los montos de cierre deben ser enteros iguales o mayores que cero.");
+    }
+    const currentShift = getOpenDay();
+    if(!currentShift.id || currentShift.id === "loading" || !currentShift.openedAt){
+      throw new Error("No hay un turno abierto confirmado en Firestore.");
+    }
+    if(expectedShiftId !== currentShift.id){
+      throw new Error("El turno cambió. Actualiza la pantalla antes de guardar el cierre.");
+    }
+    const reference = cloudRef.collection(CASH_CLOSES).doc(currentShift.id);
+    const savedAt = firebase.firestore.Timestamp.fromMillis(Date.now());
+    const recordedBy = AUTH.currentUser();
+    await cloudDb.runTransaction(async transaction => {
+      const [parent, existing] = await Promise.all([
+        transaction.get(cloudRef),
+        transaction.get(reference)
+      ]);
+      if(!parent.exists) throw new Error("No se encontró el documento principal del negocio.");
+      const remoteState = normalizedState(parent.data());
+      const remoteShift = remoteState.vv_openDay;
+      if(!remoteShift || remoteShift.id !== currentShift.id){
+        throw new Error("El turno cambió en otro dispositivo. El cierre no se guardó.");
+      }
+      if((remoteState.vv_closures || []).some(closure => closure.dayId === currentShift.id)){
+        throw new Error("Este turno ya está cerrado y el monto de cierre no se puede modificar.");
+      }
+      if(existing.exists && existing.data().closedAt){
+        throw new Error("Este turno ya está cerrado y el monto de cierre no se puede modificar.");
+      }
+      transaction.set(reference, {
+        shiftId: currentShift.id,
+        businessDate: remoteShift.businessDate,
+        shiftOpenedAt: firebase.firestore.Timestamp.fromMillis(Number(remoteShift.openedAt)),
+        amounts: normalizedAmounts,
+        savedAt,
+        recordedBy
+      });
+    });
+    return {
+      shiftId: currentShift.id,
+      businessDate: currentShift.businessDate,
+      shiftOpenedAt: Number(currentShift.openedAt),
+      amounts: normalizedAmounts,
+      savedAt: savedAt.toMillis(),
+      recordedBy
     };
   }
 
@@ -1689,6 +1812,7 @@ window.VV = (function(){
     retryInvestmentSync,
     subscribeManualPayments, addManualPaymentMethod, renameManualPaymentMethod,
     setManualPaymentMethodActive, registerManualPaymentEntry,
+    subscribeCashCloseEntries, saveCashCloseAmounts,
     AUTH, initCloud, disposeCloud, retryCloud, resolveCloudConflict, retryPendingOperations,
     isCloudConfigured, isCloudReady, hasCloudSnapshot(){ return cloudRemoteExists && !!cloudState; }, getCloudStatus
   };
