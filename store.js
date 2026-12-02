@@ -232,7 +232,7 @@ window.VV = (function(){
   const pendingOperationIds = new Map();
   const CLOUD_FIELDS = [
     "vv_day_sales", "vv_archive", "vv_expense_day", "vv_expense_archive",
-    "vv_openDay", "vv_closures", "vv_invoice_seq"
+    "vv_openDay", "vv_closures", "vv_invoice_seq", "vv_open_orders"
   ];
   const CLOUD_CACHE_MARKER = "vv_cloud_cache_signature";
   const PENDING_OPERATIONS_KEY = "vv_pending_operations";
@@ -500,6 +500,19 @@ window.VV = (function(){
       || !state.vv_expense_day || !Array.isArray(state.vv_expense_day.items)){
       return new Error("Firestore contiene un registro diario con formato inválido.");
     }
+    if(!Array.isArray(state.vv_open_orders) || state.vv_open_orders.some(order =>
+      !order || typeof order.id !== "string" || !order.id
+      || typeof order.label !== "string" || !order.label.trim()
+      || typeof order.dayId !== "string" || !order.dayId
+      || !Array.isArray(order.items) || order.items.some(item =>
+        !item || typeof item.id !== "string" || !item.id
+        || typeof item.name !== "string" || !item.name
+        || !Number.isSafeInteger(Number(item.price)) || Number(item.price) < 0
+        || !Number.isSafeInteger(Number(item.qty)) || Number(item.qty) < 1
+      )
+    )){
+      return new Error("Firestore contiene una orden abierta con formato inválido.");
+    }
     const allRecords = [
       ...state.vv_archive, ...state.vv_expense_archive, ...state.vv_closures,
       ...state.vv_day_sales.items, ...state.vv_expense_day.items
@@ -582,7 +595,7 @@ window.VV = (function(){
 
   function hasLocalBusinessData(state){
     if(CLOUD_FIELDS.some(key => state[key] && state[key].invalidLocalData)) return true;
-    return ["vv_day_sales", "vv_archive", "vv_expense_day", "vv_expense_archive", "vv_closures"]
+    return ["vv_day_sales", "vv_archive", "vv_expense_day", "vv_expense_archive", "vv_closures", "vv_open_orders"]
       .some(key => {
         const value = state[key];
         const records = Array.isArray(value) ? value : value && value.items;
@@ -695,6 +708,7 @@ window.VV = (function(){
       vv_openDay: openDay,
       vv_closures: [],
       vv_invoice_seq: 0,
+      vv_open_orders: [],
       vv_products: PRODUCTS,
       vv_supplies: SUPPLIES,
       updatedAt: 0
@@ -917,7 +931,8 @@ window.VV = (function(){
           operation.payload.paymentMethod,
           operation.id,
           operation.payload.dayId,
-          operation.payload.paymentAmounts
+          operation.payload.paymentAmounts,
+          operation.payload.openOrderId
         );
       }else if(operation.type === "expense"){
         await registerExpense(operation.payload.lines, operation.id, operation.payload.dayId);
@@ -1076,6 +1091,32 @@ window.VV = (function(){
     const dayId = getOpenDay().id;
     return loadArchive().filter(item => item.dayId === dayId).concat(loadDay().items);
   }
+  function getSalesPaymentTotals(sales){
+    const seenCombinedSales = new Set();
+    return sales.reduce((acc, sale) => {
+      const method = String(sale.paymentMethod || "").toLowerCase();
+      const key = method === "cash" || method === "efectivo" ? "cash"
+        : method === "card" || method === "tarjeta" ? "card"
+          : method === "sinpe" ? "sinpe"
+            : method === "split" || method === "combined" ? "split" : "unclassified";
+      if(key === "split"){
+        const saleId = sale.operationId || sale.invoiceNumber || sale.id;
+        if(saleId && seenCombinedSales.has(saleId)) return acc;
+        if(saleId) seenCombinedSales.add(saleId);
+        const amounts = sale.paymentAmounts;
+        if(amounts && typeof amounts === "object"){
+          ["cash", "card", "sinpe"].forEach(paymentMethod => {
+            acc[paymentMethod] += Number(amounts[paymentMethod]) || 0;
+          });
+        }else{
+          acc.unclassified += Number(sale.total) || 0;
+        }
+        return acc;
+      }
+      acc[key] += Number(sale.total) || 0;
+      return acc;
+    }, { cash: 0, card: 0, sinpe: 0, split: 0, unclassified: 0 });
+  }
   function saveArchive(arr){
     return transactCloud(state => {
       requireKnownRemoteRecords(arr, state.vv_archive, "ventas archivadas");
@@ -1114,6 +1155,84 @@ window.VV = (function(){
     return Array.from(map.values()).sort((a,b) => b.total - a.total);
   }
 
+  function getOpenOrders(){
+    return cloudState && Array.isArray(cloudState.vv_open_orders)
+      ? cloudState.vv_open_orders.map(order => ({
+        ...order,
+        items: order.items.map(item => ({ ...item }))
+      }))
+      : [];
+  }
+
+  async function saveOpenOrder(order){
+    if(!order || typeof order !== "object") throw new TypeError("La orden no es válida.");
+    const label = String(order.label || "").trim();
+    if(!label || label.length > 60) throw new TypeError("Ingresa un nombre de mesa o cliente de hasta 60 caracteres.");
+    if(!Array.isArray(order.items)) throw new TypeError("Los productos de la orden no son válidos.");
+    const items = order.items.map(item => ({
+      id: String(item.id || ""),
+      name: String(item.name || ""),
+      price: Number(item.price),
+      qty: Number(item.qty)
+    }));
+    if(items.some(item => !item.id || !item.name || !Number.isSafeInteger(item.price)
+      || item.price < 0 || !Number.isSafeInteger(item.qty) || item.qty < 1)){
+      throw new TypeError("La orden contiene productos o cantidades inválidas.");
+    }
+    const id = String(order.id || newId());
+    const expectedDayId = String(order.dayId || getOpenDay().id);
+    const updatedAt = Date.now();
+    return transactCloud(state => {
+      if(state.vv_openDay.id !== expectedDayId){
+        throw new Error("El turno cambió en otro dispositivo. Actualiza la pantalla antes de guardar la orden.");
+      }
+      const currentOrders = Array.isArray(state.vv_open_orders) ? state.vv_open_orders : [];
+      const existing = currentOrders.find(item => item.id === id);
+      if(order.id && !existing){
+        throw new Error("La orden ya no existe o fue cancelada desde otro dispositivo.");
+      }
+      if(existing && existing.dayId !== expectedDayId){
+        throw new Error("La orden pertenece a otro turno y no se puede modificar.");
+      }
+      const normalizedLabel = label.toLocaleLowerCase("es");
+      if(currentOrders.some(item => item.id !== id
+        && item.dayId === expectedDayId
+        && item.label.trim().toLocaleLowerCase("es") === normalizedLabel)){
+        throw new Error("Ya existe una orden abierta con ese nombre o número de mesa.");
+      }
+      const saved = {
+        id, label, dayId: expectedDayId, items,
+        createdAt: existing ? existing.createdAt : updatedAt,
+        updatedAt
+      };
+      const nextOrders = existing
+        ? currentOrders.map(item => item.id === id ? saved : item)
+        : [...currentOrders, saved];
+      return {
+        state: { ...state, vv_open_orders: nextOrders },
+        result: saved,
+        changed: true
+      };
+    });
+  }
+
+  async function deleteOpenOrder(orderId){
+    const id = String(orderId || "");
+    if(!id) throw new TypeError("La orden no es válida.");
+    return transactCloud(state => {
+      const currentOrders = Array.isArray(state.vv_open_orders) ? state.vv_open_orders : [];
+      const nextOrders = currentOrders.filter(order => order.id !== id);
+      if(nextOrders.length === currentOrders.length){
+        return { state, result: false, changed: false };
+      }
+      return {
+        state: { ...state, vv_open_orders: nextOrders },
+        result: true,
+        changed: true
+      };
+    });
+  }
+
   /* ---------- Numeración de factura ---------- */
   function nextInvoiceNumber(){
     const year = businessYear();
@@ -1125,7 +1244,7 @@ window.VV = (function(){
   }
 
   /* ---------- Registrar una venta cobrada (líneas del carrito) ---------- */
-  async function registerSale(cartLines, paymentMethod, existingOperationId, originalDayId, paymentAmounts){
+  async function registerSale(cartLines, paymentMethod, existingOperationId, originalDayId, paymentAmounts, openOrderId){
     if(!["cash", "card", "sinpe", "split"].includes(paymentMethod)){
       throw new TypeError("El método de pago no es válido.");
     }
@@ -1155,6 +1274,7 @@ window.VV = (function(){
       lines,
       paymentMethod,
       dayId: expectedDayId,
+      ...(openOrderId ? { openOrderId: String(openOrderId) } : {}),
       ...(normalizedPaymentAmounts ? { paymentAmounts: normalizedPaymentAmounts } : {})
     };
     const operationId = existingOperationId || persistPendingOperation("sale", payload);
@@ -1169,6 +1289,11 @@ window.VV = (function(){
         if(existing) return { state, result: existing.invoiceNumber, changed: false };
         if(state.vv_openDay.id !== expectedDayId){
           throw new Error("El turno cambió en otro dispositivo. La venta no se movió a un turno distinto.");
+        }
+        const openOrders = Array.isArray(state.vv_open_orders) ? state.vv_open_orders : [];
+        if(openOrderId && !openOrders.some(order => order.id === String(openOrderId)
+          && order.dayId === expectedDayId)){
+          throw new Error("La orden ya no está abierta en este turno. Actualiza la pantalla antes de cobrar.");
         }
         const openDay = state.vv_openDay;
         const sequence = (parseInt(state.vv_invoice_seq, 10) || 0) + 1;
@@ -1186,6 +1311,9 @@ window.VV = (function(){
         const next = {
           ...state,
           vv_day_sales: { date: openDay.businessDate, dayId: openDay.id, items: currentItems },
+          ...(openOrderId ? {
+            vv_open_orders: openOrders.filter(order => order.id !== String(openOrderId))
+          } : {}),
           vv_invoice_seq: sequence
         };
         return { state: next, result: invoice, changed: true };
@@ -1485,6 +1613,11 @@ window.VV = (function(){
     return transactCloud(async (state, transaction) => {
       if(state.vv_openDay.id !== dayId){
         throw new Error("El turno cambió en otro dispositivo. Actualiza la pantalla antes de cerrar.");
+      }
+      const openOrders = (state.vv_open_orders || []).filter(order => order.dayId === dayId);
+      if(openOrders.length){
+        throw new Error("No se puede cerrar el turno: quedan " + openOrders.length
+          + " orden(es) sin cobrar. Cóbralas o cancélalas primero.");
       }
       const closures = Array.isArray(state.vv_closures) ? [...state.vv_closures] : [];
       const alreadyClosed = closures.find(item => item.dayId === dayId);
@@ -1804,7 +1937,8 @@ window.VV = (function(){
     getSupplies(){ return cloudRemoteExists && cloudState && Array.isArray(cloudState.vv_supplies) ? cloudState.vv_supplies : []; },
     todayKey, monthKey, getOpenDay,
     loadDay, saveDay, loadArchive, saveArchive, archiveItems, getMonthRows, getOpenDaySales,
-    nextInvoiceNumber, registerSale,
+    getSalesPaymentTotals,
+    nextInvoiceNumber, registerSale, getOpenOrders, saveOpenOrder, deleteOpenOrder,
     loadExpenseDay, saveExpenseDay, loadExpenseArchive, saveExpenseArchive,
     archiveExpenseItems, getExpenseMonthRows, registerExpense, getOpenDayExpenses, loadClosures, closeOpenDay,
     loadInvestmentContributions, registerInvestmentContribution,

@@ -402,8 +402,13 @@ td.money{ color: var(--gold); font-weight: 700; }
 }
 .btn--pdf{ background: linear-gradient(120deg, #E63946, #B4222E); color: #fff; }
 .btn--xlsx{ background: linear-gradient(120deg, #2FAE6B, #1E7A4C); color: #fff; }
-.btn--close-day{ background: var(--bg-panel-2); border: 1px solid var(--line); color: var(--text-dim); }
-.btn--close-day:hover{ color: var(--text); border-color: var(--ember); }
+.btn--close-day{
+  background: linear-gradient(120deg, #ff6b1a, #e63946);
+  border: 1px solid #ff6b1a;
+  color: #fff;
+  font-weight: 800;
+}
+.btn--close-day:hover{ color: #fff; border-color: #ff6b1a; filter: brightness(1.08); }
 .powered{
   margin-left: auto;
   font-size: 11.5px;
@@ -478,6 +483,61 @@ td.money{ color: var(--gold); font-weight: 700; }
   gap: 22px;
   align-items: start;
 }
+
+.pos-orders{
+  grid-column: 1 / -1;
+  background: var(--bg-panel);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  padding: 16px 20px;
+}
+.pos-orders__head{
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 12px;
+}
+.pos-orders__head h2{
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: 17px;
+  font-weight: 400;
+  color: var(--gold);
+}
+.pos-orders__head p,
+.pos-orders__empty{
+  margin: 4px 0 0;
+  color: var(--text-dim);
+  font-size: 12px;
+}
+.pos-orders__list{
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.pos-order-button{
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  min-width: 140px;
+  padding: 10px 14px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--bg-panel-2);
+  color: var(--text);
+  cursor: pointer;
+}
+.pos-order-button:hover{ border-color: var(--ember); }
+.pos-order-button--active{
+  border-color: var(--ember);
+  box-shadow: inset 0 0 0 1px var(--ember);
+}
+.pos-order-button__label{ font-size: 13px; font-weight: 700; }
+.pos-order-button__summary{ color: var(--text-dim); font-size: 11px; }
+.pos-orders__empty[hidden]{ display: none; }
+.pos-orders__head .btn{ flex: 0 0 auto; }
 
 .tabs--cats{ margin-bottom: 16px; }
 .tabs--cats .tab{ flex: 0 0 auto; padding: 10px 16px; font-size: 13px; }
@@ -571,6 +631,7 @@ td.money{ color: var(--gold); font-weight: 700; }
   font-weight: 700;
   cursor: pointer;
 }
+.link-btn:disabled{ opacity: .45; cursor: not-allowed; }
 
 .pos-cart__list{
   display: flex;
@@ -702,6 +763,10 @@ td.money{ color: var(--gold); font-weight: 700; }
 @media (max-width: 880px){
   .pos-wrap{ grid-template-columns: 1fr; }
   .pos-cart{ position: static; max-height: none; }
+}
+@media (max-width: 520px){
+  .pos-orders__head{ align-items: flex-start; flex-direction: column; }
+  .pos-orders__head .btn{ width: 100%; }
 }
 
 /* ---------- Plantilla de factura (solo impresión) ---------- */
@@ -846,8 +911,16 @@ td.money{ color: var(--gold); font-weight: 700; }
   gap: 8px;
 }
 .manual-inline-form .btn{ flex: 0 0 auto; }
-.manual-form > .btn{ align-self: flex-start; }
+.manual-form > .btn,
+.manual-cash-close-actions > .btn{ align-self: flex-start; }
 .manual-form-hint{ margin: 8px 0 0; }
+.manual-cash-close-actions{
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.manual-cash-close-actions .btn:disabled{ opacity: .5; cursor: not-allowed; }
+.manual-cash-close-actions .btn--close-day{ color: #fff; }
 .manual-cash-close-grid{
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));

@@ -2,7 +2,7 @@
   "use strict";
   const {
     CRC, escapeHtml, monthKey, getOpenDay, loadDay, loadArchive, loadExpenseDay, loadExpenseArchive,
-    getMonthRows, getOpenDaySales, getOpenDayExpenses, loadClosures, closeOpenDay,
+    getMonthRows, getOpenDaySales, getOpenDayExpenses, getSalesPaymentTotals, loadClosures,
     loadInvestmentContributions, registerInvestmentContribution,
     editInvestmentContributionDescription, annulInvestmentContribution
   } = window.VV;
@@ -10,6 +10,9 @@
   let day = loadDay();
   let investmentContributions = [];
   let investmentLoadError = null;
+  let cashCloseEntries = [];
+  let cashCloseSyncError = null;
+  let unsubscribeCashClose = null;
 
   /* ---------- Reloj ---------- */
   function tickClock(){
@@ -63,29 +66,6 @@
       : key === "card" ? "Tarjeta"
         : key === "sinpe" ? "SINPE" : "Sin método";
   }
-  function sumPayments(sales){
-    const seenCombinedSales = new Set();
-    return sales.reduce((acc, sale) => {
-      const key = paymentKey(sale);
-      if(key === "split"){
-        const saleId = sale.operationId || sale.invoiceNumber || sale.id;
-        if(saleId && seenCombinedSales.has(saleId)) return acc;
-        if(saleId) seenCombinedSales.add(saleId);
-        const amounts = sale.paymentAmounts;
-        if(amounts && typeof amounts === "object"){
-          ["cash", "card", "sinpe"].forEach(method => {
-            acc[method] += Number(amounts[method]) || 0;
-          });
-        }else{
-          acc.unclassified += Number(sale.total) || 0;
-        }
-        return acc;
-      }
-      acc[key] += Number(sale.total) || 0;
-      return acc;
-    }, { cash: 0, card: 0, sinpe: 0, split: 0, unclassified: 0 });
-  }
-
   function getTodaySales(){ return getOpenDaySales(); }
 
   function getMonthSales(){
@@ -398,16 +378,58 @@
     return {
       ventasHoy, gastosHoy, gananciaHoy: ventasHoy - gastosHoy,
       ventasMes, gastosMes, gananciaMes: ventasMes - gastosMes,
-      pagosHoy: sumPayments(salesDay),
-      pagosMes: sumPayments(salesMonth)
+      pagosHoy: getSalesPaymentTotals(salesDay),
+      pagosMes: getSalesPaymentTotals(salesMonth)
     };
   }
 
   function getCashClosuresForCurrentMonth(){
     const currentMonth = monthKey(getOpenDay().businessDate);
-    return loadClosures()
+    const savedByShift = new Map(cashCloseEntries.map(entry => [entry.shiftId, entry]));
+    const closures = loadClosures()
       .filter(closure => closure.businessDate && monthKey(closure.businessDate) === currentMonth)
-      .sort((a, b) => (Number(a.closedAt) || 0) - (Number(b.closedAt) || 0));
+      .map(closure => {
+        if(closure.cashClose && closure.cashClose.amounts) return closure;
+        const saved = savedByShift.get(closure.dayId);
+        return saved ? {
+          ...closure,
+          cashClose: {
+            amounts: saved.amounts,
+            savedAt: saved.savedAt,
+            recordedBy: saved.recordedBy
+          }
+        } : closure;
+      });
+    const openDay = getOpenDay();
+    const savedOpenDay = savedByShift.get(openDay.id);
+    if(savedOpenDay && openDay.businessDate && monthKey(openDay.businessDate) === currentMonth
+      && !closures.some(closure => closure.dayId === openDay.id)){
+      closures.push({
+        dayId: openDay.id,
+        businessDate: openDay.businessDate,
+        openedAt: openDay.openedAt,
+        closedAt: 0,
+        isOpen: true,
+        cashClose: {
+          amounts: savedOpenDay.amounts,
+          savedAt: savedOpenDay.savedAt,
+          recordedBy: savedOpenDay.recordedBy
+        }
+      });
+    }
+    return closures.sort((a, b) => {
+      const timeA = a.isOpen ? Number.MAX_SAFE_INTEGER : Number(a.closedAt) || 0;
+      const timeB = b.isOpen ? Number.MAX_SAFE_INTEGER : Number(b.closedAt) || 0;
+      return timeA - timeB;
+    });
+  }
+
+  function displayCashCloseDate(closure){
+    if(closure.isOpen) return "Turno abierto";
+    const closeTime = Number(closure.closedAt);
+    return Number.isFinite(closeTime) && closeTime > 0
+      ? new Date(closeTime).toLocaleString("es-CR", { dateStyle: "short", timeStyle: "short" })
+      : "—";
   }
 
   function displayBusinessDate(value){
@@ -419,15 +441,13 @@
   function renderCashClosures(){
     const body = document.querySelector("#tableCashClosures tbody");
     const empty = document.getElementById("emptyCashClosures");
+    const syncStatus = document.getElementById("cashClosureSyncStatus");
     const closures = getCashClosuresForCurrentMonth();
     body.replaceChildren();
     closures.forEach(closure => {
       const amounts = closure.cashClose && closure.cashClose.amounts;
       const hasManualClose = amounts && typeof amounts === "object";
-      const closeTime = Number(closure.closedAt);
-      const closeDate = Number.isFinite(closeTime) && closeTime > 0
-        ? new Date(closeTime).toLocaleString("es-CR", { dateStyle: "short", timeStyle: "short" })
-        : "—";
+      const closeDate = displayCashCloseDate(closure);
       const values = hasManualClose
         ? [
           displayBusinessDate(closure.businessDate),
@@ -447,7 +467,45 @@
       });
       body.appendChild(row);
     });
+    empty.textContent = cashCloseSyncError
+      ? "No se pudieron sincronizar las cajas de cierre."
+      : "No hay cajas de cierre guardadas este mes.";
     empty.style.display = closures.length ? "none" : "block";
+    syncStatus.hidden = !cashCloseSyncError;
+    syncStatus.textContent = cashCloseSyncError
+      ? "No se pudo sincronizar la caja de cierre: "
+        + (cashCloseSyncError.message || String(cashCloseSyncError))
+      : "";
+  }
+
+  function startCashCloseSubscription(){
+    if(!window.VV.isCloudReady() || unsubscribeCashClose) return;
+    try{
+      unsubscribeCashClose = window.VV.subscribeCashCloseEntries(entries => {
+        cashCloseEntries = entries;
+        cashCloseSyncError = null;
+        renderCashClosures();
+      }, error => {
+        cashCloseSyncError = error;
+        console.error("No se pudieron sincronizar las cajas de cierre:", error);
+        renderCashClosures();
+        if(unsubscribeCashClose){
+          unsubscribeCashClose();
+          unsubscribeCashClose = null;
+        }
+      });
+    }catch(error){
+      cashCloseSyncError = error;
+      console.error("No se pudo iniciar la sincronización de cajas de cierre:", error);
+      renderCashClosures();
+    }
+  }
+
+  function disposeCashCloseSubscription(){
+    if(unsubscribeCashClose){
+      unsubscribeCashClose();
+      unsubscribeCashClose = null;
+    }
   }
 
   function getReportContext(){
@@ -499,8 +557,8 @@
 
   /* ---------- Render ---------- */
   function renderAll(){
+    startCashCloseSubscription();
     renderInvestmentSection();
-    closeButton.disabled = !window.VV.isCloudReady();
     if(!window.VV.hasCloudSnapshot()){
       document.getElementById("openDayInfo").textContent = "Esperando datos de Firestore; las cifras aún no están disponibles.";
       ["statVentasHoy", "statPlatosHoy", "statTotalMes", "pfVentasHoy",
@@ -553,28 +611,6 @@
     });
     renderCashClosures();
   }
-
-  /* ---------- Cierre del día ---------- */
-  const closeButton = document.getElementById("btnCierreDia");
-  let isClosing = false;
-  closeButton.addEventListener("click", async () => {
-    if(isClosing) return;
-    const dayId = getOpenDay().id;
-    const ok = confirm("¿Cerrar el día? Las cifras de hoy volverán a ₡0. Lo registrado queda guardado.");
-    if(!ok) return;
-    isClosing = true;
-    closeButton.disabled = true;
-    try{
-      await closeOpenDay(dayId);
-      renderAll();
-      toast("Día cerrado correctamente.");
-    }catch(err){
-      toast("No se pudo cerrar el turno en Firestore. " + (err.message || "Revisa la conexión e inténtalo de nuevo."));
-    }finally{
-      isClosing = false;
-      closeButton.disabled = false;
-    }
-  });
 
   /* =========================================================
      Exportar PDF
@@ -971,13 +1007,10 @@
         columnStyles: { 0: { cellWidth: 128 }, 1: { halign: "right", cellWidth: 46 } }
       });
 
-      /* --- Cierres de caja ingresados manualmente --- */
+      /* --- Caja de cierre por turno --- */
       const cashClosureRows = cashClosures.map(closure => {
         const amounts = closure.cashClose && closure.cashClose.amounts;
-        const closeTime = Number(closure.closedAt);
-        const closeDate = Number.isFinite(closeTime) && closeTime > 0
-          ? new Date(closeTime).toLocaleString("es-CR", { dateStyle: "short", timeStyle: "short" })
-          : "—";
+        const closeDate = displayCashCloseDate(closure);
         if(!amounts || typeof amounts !== "object"){
           return [
             displayBusinessDate(closure.businessDate), closeDate,
@@ -1000,7 +1033,7 @@
       doc.setFont("helvetica", "normal");
       doc.setFontSize(10);
       doc.setTextColor(90, 90, 90);
-      doc.text("Importes ingresados manualmente por la persona encargada.", left, 27);
+      doc.text("Importes guardados en Caja de cierre; los turnos abiertos muestran valores preliminares.", left, 27);
       doc.autoTable({
         startY: 32,
         margin: { left, right: left },
@@ -1470,10 +1503,7 @@
       ];
       const cashClosureRows = getCashClosuresForCurrentMonth().map(closure => {
         const amounts = closure.cashClose && closure.cashClose.amounts;
-        const closeTime = Number(closure.closedAt);
-        const closeDate = Number.isFinite(closeTime) && closeTime > 0
-          ? new Date(closeTime).toLocaleString("es-CR", { dateStyle: "short", timeStyle: "short" })
-          : "—";
+        const closeDate = displayCashCloseDate(closure);
         if(!amounts || typeof amounts !== "object"){
           return [displayBusinessDate(closure.businessDate), closeDate, "No registrado", "No registrado", "No registrado", "—"];
         }
@@ -1543,6 +1573,7 @@
   window.addEventListener("vv:cloud-sync", renderAll);
   window.addEventListener("vv:cloud-status", renderAll);
   window.addEventListener("vv:investment-contributions", renderAll);
+  window.addEventListener("pagehide", disposeCashCloseSubscription);
   window.addEventListener("storage", event => {
     if(event.key === "vv_aportes_inversion") renderAll();
   });

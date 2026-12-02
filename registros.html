@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Volcano Vibes · Registros manuales</title>
+<title>Volcano Vibes · Cierre de caja y turno</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Anton&family=Montserrat:wght@500;700;800&family=Oswald:wght@400;500&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="style.css">
@@ -31,14 +31,14 @@
     </svg>
     <div class="brand__text">
       <h1>VOLCANO VIBES</h1>
-      <p>Registros manuales y caja de cierre</p>
+      <p>Cierre de caja y turno</p>
     </div>
   </div>
   <nav class="pagenav">
     <a href="index.html" class="pagenav__link">Punto de venta</a>
     <a href="gastos.html" class="pagenav__link">Gastos</a>
     <a href="ventas.html" class="pagenav__link">Ventas y reportes</a>
-    <a href="registros.html" class="pagenav__link pagenav__link--active">Registros manuales</a>
+    <a href="registros.html" class="pagenav__link pagenav__link--active">Cierre de caja y turno</a>
     <button type="button" class="pagenav__logout" id="btnLogout">Cerrar sesión</button>
   </nav>
 </header>
@@ -53,7 +53,7 @@
   <section class="panel manual-cash-close-panel">
     <div class="panel__head">
       <h2>Caja de cierre del turno</h2>
-      <p>La persona encargada ingresa manualmente lo que quedó en efectivo, tarjeta y SINPE. Estos montos no se rellenan desde las ventas.</p>
+      <p>Los montos se calculan inicialmente con las ventas del turno. Puedes ajustarlos; solo se guardan en la caja de cierre y no modifican las ventas.</p>
     </div>
     <form class="manual-form" id="cashCloseForm">
       <div class="manual-cash-close-grid">
@@ -70,9 +70,12 @@
           <input type="number" id="cashCloseSinpe" min="0" step="1" inputmode="numeric" required>
         </div>
       </div>
-      <button type="submit" class="btn btn--charge" id="btnSaveCashClose">Guardar caja de cierre</button>
+      <div class="manual-cash-close-actions">
+        <button type="submit" class="btn btn--charge" id="btnSaveCashClose">Guardar caja de cierre</button>
+        <button type="button" class="btn btn--close-day" id="btnCierreDia">Cerrar turno</button>
+      </div>
     </form>
-    <p class="manual-form-hint" id="cashCloseStatus" role="status" aria-live="polite">Aún no se ha guardado un cierre para este turno.</p>
+    <p class="manual-form-hint" id="cashCloseStatus" role="status" aria-live="polite">Los montos calculados no se guardan automáticamente.</p>
   </section>
 
   <section class="panel">

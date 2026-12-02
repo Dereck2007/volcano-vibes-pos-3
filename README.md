@@ -1,27 +1,28 @@
 # Volcano Vibes · POS (prototipo)
 
 ## Estructura
-- `index.html` — **Punto de venta**: catálogo por categorías, carrito lateral, cobro con cálculo de cambio e impresión de factura.
+- `index.html` — **Punto de venta**: catálogo por categorías, órdenes abiertas por mesa o cliente y cobro.
 - `gastos.html` — **Gastos**: registro de compras de insumos (precio siempre digitado a mano), con su propio reporte diario/mensual y exportación a PDF/Excel.
 - `ventas.html` — **Ventas y reportes**: tarjetas del día/mes, tabla diaria, consolidado mensual por producto, exportar PDF/Excel, cerrar día.
-- `registros.html` — **Registros manuales**: métodos de cobro configurables, registro de montos independientes y consulta por turno.
+- `registros.html` — **Cierre de caja y turno**: caja de cierre e historial de registros por turno.
 - `store.js` — catálogo de productos, insumos y persistencia compartida por las pantallas.
 - `pos.js` / `gastos.js` / `ventas.js` / `registros.js` — lógica de cada pantalla.
 - `style.css` — estilos de toda la app.
 
 ## Cómo probarlo
 1. Descomprime el `.zip` y abre `index.html` en el navegador (o arrastra la carpeta a Netlify Drop).
-2. Filtra por categoría y toca "+" en los productos para armar la orden.
-3. Ajusta cantidades o quita productos directamente en "Orden actual".
-4. Presiona **Cobrar e imprimir**: te pide el efectivo recibido, calcula el cambio y, al confirmar, abre el diálogo de impresión del navegador ya con la factura lista (formato tipo tiquete: encabezado del negocio, número de factura consecutivo, detalle, subtotal, IVA 13%, total, efectivo y cambio).
-5. Esa venta queda registrada automáticamente — ve a **Ventas y reportes** para verla en "Ventas de hoy" y en el consolidado mensual.
-6. **Cierre del día** en reportes cierra el turno: las ventas del día pasan al consolidado mensual y la lista de hoy queda en cero.
+2. Presiona **Nueva orden** e ingresa el número de mesa o el nombre del cliente. También puedes iniciar una orden al agregar el primer producto.
+3. Filtra por categoría y toca "+" para agregar productos. Las órdenes abiertas se guardan automáticamente; puedes cambiar de mesa seleccionando otra orden y regresar después.
+4. Ajusta cantidades, quita productos o cancela la orden desde el panel de orden actual.
+5. Presiona **Cobrar** y selecciona efectivo, tarjeta, SINPE o pago combinado. Solo al confirmar el pago se registra la venta.
+6. Las órdenes pendientes no aparecen en **Ventas y reportes** hasta cobrarse. Para cerrar el turno primero debes cobrar o cancelar todas las órdenes abiertas.
 
 ## Cómo se resolvió el problema de la ventana en blanco
 En vez de abrir una ventana nueva (`window.open`) y escribirle el tiquete después —que es la causa típica del popup en blanco—, la factura vive **oculta dentro de la misma página** (`#printTicket`). Al cobrar, se llenan sus datos en el DOM (ya renderizados) y solo entonces se llama a `window.print()`. Una regla `@media print` oculta todo lo demás y muestra únicamente el tiquete, del ancho de una impresora térmica (78mm). No hay ventana emergente que pueda quedar a medio cargar.
 
 ## Cómo funciona el registro de ventas
-- Firestore es la fuente de verdad para `vv_day_sales` (ventas del turno activo), `vv_archive` (ventas archivadas), gastos, cierres, turno abierto y secuencia de facturas.
+- Firestore es la fuente de verdad para `vv_open_orders` (órdenes pendientes), `vv_day_sales` (ventas del turno activo), `vv_archive` (ventas archivadas), gastos, cierres, turno abierto y secuencia de facturas.
+- Las órdenes abiertas se sincronizan entre dispositivos y se eliminan de la lista al cobrarse o cancelarse; solo las órdenes cobradas se incorporan a las ventas y reportes.
 - El documento compartido conserva la ruta existente `volcano_vibes/admin`; las ventas históricas guardan el nombre y precio del producto como parte de cada fila, por lo que quitar un producto del catálogo no borra ventas anteriores.
 - `localStorage` conserva una caché del último estado remoto y una cola de operaciones pendientes (`vv_pending_operations`). Un cobro o gasto solo se confirma en pantalla cuando la transacción remota se confirma. Si el resultado de una operación queda incierto, se conserva el carrito y puede reintentarse con el mismo identificador para evitar duplicados.
 - El catálogo y los insumos se leen de Firestore. Al iniciar, la aplicación sincroniza `vv_products` con el catálogo definido en `store.js`, así se reflejan cambios de precios, productos agregados y productos eliminados incluso si Firestore ya tenía un catálogo anterior. Si `vv_supplies` no existe en un documento ya creado, lo agrega de forma aditiva. La sincronización del catálogo solo modifica `vv_products`; no modifica ventas, gastos, cierres ni turnos existentes.
@@ -44,12 +45,13 @@ En "Ventas y reportes" ahora hay un panel **Resumen financiero** que resta los g
 - Los aportes se guardan en la subcolección `volcano_vibes/admin/aportes_inversion` y se escuchan en tiempo real. La copia `vv_aportes_inversion` de `localStorage` se conserva como caché y respaldo: al conectar, los registros locales que aún no estén en Firestore se copian sin sobrescribir documentos existentes ni eliminar datos. La UI avisa si Firestore rechaza o no confirma la sincronización.
 - Las fechas se serializan como `Timestamp` en Firestore y el ID del documento es el ID estable del aporte. Esta función no agrega autenticación, roles ni reglas de Firestore; las reglas ya configuradas deben permitir leer, crear y actualizar los documentos de la subcolección.
 
-## Registros manuales por turno
-- La pantalla **Registros manuales** conserva el **Historial de registros** de solo lectura, con filtros por turno y método, totales por método y detalle. El historial se sincroniza en tiempo real.
+## Cierre de caja y turno
+- La pantalla conserva el **Historial de registros** de solo lectura, con filtros por turno y método, totales por método y detalle. El historial se sincroniza en tiempo real.
 - Se quitaron de esta pantalla el formulario de catálogo de métodos y el formulario para crear registros manuales. Los documentos históricos de `metodos_cobro` y `registros_manuales` se conservan y siguen disponibles en el historial; no se eliminan.
-- El formulario **Caja de cierre del turno** permite ingresar manualmente los importes finales de efectivo, tarjeta y SINPE. No precarga importes desde las ventas; en el reporte de pantalla, los turnos sin captura indican "No registrado".
-- Los importes de cierre se asocian al turno actual y el reporte usa la fecha y hora del cierre efectivo.
-- La caja de cierre se conserva en `volcano_vibes/admin/cierres_caja` y, al cerrar el turno, su información manual se copia al registro de cierre existente. En el PDF, efectivo, tarjeta y SINPE aparecen en un cuadro debajo del total diario solo para turnos cerrados; si un turno cerrado no tiene importes guardados, se muestran en CRC 0. También aparece al final del reporte y en las exportaciones PDF/Excel, sin alterar ventas ni ganancias.
+- El formulario **Caja de cierre del turno** precarga efectivo, tarjeta y SINPE con los totales vendidos por método; los valores no se guardan automáticamente. Se pueden ajustar y guardar por separado, sin modificar ventas ni ganancias.
+- **Guardar caja de cierre** guarda esos importes en `volcano_vibes/admin/cierres_caja`; actualiza la tabla de caja de cierre en los reportes PDF/Excel, pero no modifica las ventas ni la ganancia. El turno abierto aparece como preliminar hasta que se cierre.
+- **Cerrar turno** conserva el flujo habitual de cierre. Usa los últimos importes de caja guardados, si existen; no guarda automáticamente campos que se hayan editado sin guardar.
+- Al cerrar el turno, los importes guardados se copian al registro de cierre correspondiente. Los turnos cerrados sin importes guardados aparecen con CRC 0 en el PDF.
 
 ## Inicio de sesión (usuario y contraseña)
 El login solo se pide una vez, al entrar por `index.html` (Punto de venta) — de ahí en adelante puedes moverte a Gastos y a Ventas y reportes sin que te lo vuelvan a pedir.

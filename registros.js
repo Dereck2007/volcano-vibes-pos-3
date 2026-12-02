@@ -17,6 +17,7 @@
   let cashCloseSyncError = null;
   let activeCashCloseShiftId = "";
   let isSavingCashClose = false;
+  let isClosingShift = false;
   let toastTimer = null;
 
   function displayDateTime(timestamp){
@@ -202,14 +203,20 @@
     const saved = cashCloseEntries.find(item => item.shiftId === shiftId);
     const savedAmounts = saved && saved.amounts && typeof saved.amounts === "object"
       ? saved.amounts : null;
+    const salesAmounts = shiftConfirmed
+      ? window.VV.getSalesPaymentTotals(window.VV.getOpenDaySales())
+      : null;
     if(cashCloseForm.dataset.dirty !== "true"){
-      document.getElementById("cashCloseCash").value = savedAmounts ? String(savedAmounts.cash) : "";
-      document.getElementById("cashCloseCard").value = savedAmounts ? String(savedAmounts.card) : "";
-      document.getElementById("cashCloseSinpe").value = savedAmounts ? String(savedAmounts.sinpe) : "";
+      const amounts = savedAmounts || salesAmounts;
+      document.getElementById("cashCloseCash").value = amounts ? String(amounts.cash) : "";
+      document.getElementById("cashCloseCard").value = amounts ? String(amounts.card) : "";
+      document.getElementById("cashCloseSinpe").value = amounts ? String(amounts.sinpe) : "";
     }
 
-    document.getElementById("btnSaveCashClose").disabled =
-      !shiftConfirmed || !cashCloseSubscriptionReady || !window.VV.isCloudReady() || isSavingCashClose;
+    const actionsDisabled = !shiftConfirmed || !cashCloseSubscriptionReady
+      || !window.VV.isCloudReady() || isSavingCashClose || isClosingShift;
+    document.getElementById("btnSaveCashClose").disabled = actionsDisabled;
+    document.getElementById("btnCierreDia").disabled = actionsDisabled;
     const status = document.getElementById("cashCloseStatus");
     if(cashCloseSyncError){
       status.textContent = "No se pudo sincronizar la caja de cierre: "
@@ -220,6 +227,8 @@
       status.textContent = "Conectando la caja de cierre con Firestore…";
     }else if(isSavingCashClose){
       status.textContent = "Guardando los importes de cierre en Firestore…";
+    }else if(isClosingShift){
+      status.textContent = "Cerrando el turno…";
     }else if(cashCloseForm.dataset.dirty === "true"){
       status.textContent = saved
         ? "Hay cambios sin guardar; el reporte conservará el último cierre guardado."
@@ -228,7 +237,7 @@
       status.textContent = "Guardado manualmente "
         + displayDateTime(saved.savedAt) + ". La hora oficial será la del cierre del turno.";
     }else{
-      status.textContent = "Sin cierre guardado para este turno. Si no lo ingresas, no se agregará ningún monto al reporte.";
+      status.textContent = "Montos calculados desde las ventas; no se guardan hasta pulsar Guardar caja de cierre o Cerrar turno.";
     }
   }
 
@@ -239,17 +248,35 @@
     });
   });
 
+  function readCashCloseAmounts(){
+    const values = [
+      document.getElementById("cashCloseCash").value.trim(),
+      document.getElementById("cashCloseCard").value.trim(),
+      document.getElementById("cashCloseSinpe").value.trim()
+    ];
+    if(values.some(value => value === "")){
+      throw new TypeError("Ingresa un monto para efectivo, tarjeta y SINPE.");
+    }
+    const amounts = {
+      cash: Number(values[0]),
+      card: Number(values[1]),
+      sinpe: Number(values[2])
+    };
+    if(Object.values(amounts).some(amount => !Number.isSafeInteger(amount) || amount < 0)){
+      throw new TypeError("Los tres montos deben ser enteros iguales o mayores que cero.");
+    }
+    return amounts;
+  }
+
   cashCloseForm.addEventListener("submit", async event => {
     event.preventDefault();
     const button = document.getElementById("btnSaveCashClose");
     if(isSavingCashClose || button.disabled) return;
-    const amounts = {
-      cash: Number(document.getElementById("cashCloseCash").value),
-      card: Number(document.getElementById("cashCloseCard").value),
-      sinpe: Number(document.getElementById("cashCloseSinpe").value)
-    };
-    if(Object.values(amounts).some(amount => !Number.isSafeInteger(amount) || amount < 0)){
-      toast("Los tres montos deben ser enteros iguales o mayores que cero.");
+    let amounts;
+    try{
+      amounts = readCashCloseAmounts();
+    }catch(err){
+      toast(err.message);
       return;
     }
 
@@ -269,6 +296,25 @@
       toast("No se pudo guardar la caja de cierre. " + err.message);
     }finally{
       isSavingCashClose = false;
+      renderCashClose();
+    }
+  });
+
+  document.getElementById("btnCierreDia").addEventListener("click", async () => {
+    const button = document.getElementById("btnCierreDia");
+    if(isClosingShift || button.disabled) return;
+    const shift = window.VV.getOpenDay();
+    if(!window.confirm("¿Cerrar el día? Las cifras de hoy volverán a ₡0. Lo registrado queda guardado.")) return;
+    isClosingShift = true;
+    renderCashClose();
+    try{
+      await window.VV.closeOpenDay(shift.id);
+      toast("Turno cerrado correctamente.");
+    }catch(err){
+      console.error("No se pudo completar el cierre del turno:", err);
+      toast("No se pudo cerrar el turno. " + (err.message || "Revisa la conexión e inténtalo de nuevo."));
+    }finally{
+      isClosingShift = false;
       renderCashClose();
     }
   });

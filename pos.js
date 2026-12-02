@@ -1,8 +1,15 @@
 (function(){
   "use strict";
-  const { NEGOCIO, CATEGORIES, CRC, escapeHtml, registerSale, getProducts } = window.VV;
+  const {
+    NEGOCIO, CATEGORIES, CRC, escapeHtml, registerSale, getProducts,
+    getOpenOrders, saveOpenOrder, deleteOpenOrder
+  } = window.VV;
 
   let activeCat = "todos";
+  let activeOrderId = null;
+  let activeOrderDirty = false;
+  let orderSaveQueue = Promise.resolve();
+  let pendingOrderSaveCount = 0;
   let cart = []; // { id, name, price, qty }
 
   /* ---------- Categorías ---------- */
@@ -49,12 +56,124 @@
   /* ---------- Carrito ---------- */
   const cartList = document.getElementById("cartList");
   const emptyCart = document.getElementById("emptyCart");
+  const openOrdersList = document.getElementById("openOrdersList");
+  const emptyOpenOrders = document.getElementById("emptyOpenOrders");
+  const currentOrderLabel = document.getElementById("currentOrderLabel");
+
+  function renderOpenOrders(){
+    const orders = getOpenOrders();
+    openOrdersList.replaceChildren();
+    emptyOpenOrders.hidden = orders.length > 0;
+    orders.forEach(order => {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "pos-order-button"
+        + (order.id === activeOrderId ? " pos-order-button--active" : "");
+      const label = document.createElement("span");
+      label.className = "pos-order-button__label";
+      label.textContent = order.label;
+      const quantity = order.items.reduce((sum, item) => sum + item.qty, 0);
+      const total = order.items.reduce((sum, item) => sum + item.price * item.qty, 0);
+      const summary = document.createElement("span");
+      summary.className = "pos-order-button__summary";
+      summary.textContent = quantity + " producto(s) · " + CRC(total);
+      button.append(label, summary);
+      button.addEventListener("click", () => selectOrder(order.id));
+      openOrdersList.appendChild(button);
+    });
+  }
+
+  function enqueueOrderSave(){
+    if(!activeOrderId) return Promise.resolve();
+    const currentOrder = getOpenOrders().find(order => order.id === activeOrderId);
+    if(!currentOrder){
+      const error = new Error("La orden ya no está abierta. Selecciónala nuevamente.");
+      const failedSave = Promise.reject(error);
+      orderSaveQueue = failedSave;
+      failedSave.catch(err => toast(err.message));
+      return failedSave;
+    }
+    const snapshot = {
+      ...currentOrder,
+      items: cart.map(item => ({ ...item }))
+    };
+    activeOrderDirty = true;
+    pendingOrderSaveCount += 1;
+    const save = orderSaveQueue.catch(() => {}).then(() => saveOpenOrder(snapshot))
+      .finally(() => { pendingOrderSaveCount -= 1; });
+    orderSaveQueue = save;
+    save.then(() => {
+      if(activeOrderId === snapshot.id
+        && JSON.stringify(cart) === JSON.stringify(snapshot.items)){
+        activeOrderDirty = false;
+      }
+      renderOpenOrders();
+    }).catch(err => {
+      toast("No se pudo guardar la orden. " + (err.message || "Inténtalo de nuevo."));
+    });
+    return save;
+  }
+
+  async function flushOrderSaves(){
+    await orderSaveQueue;
+  }
+
+  async function createOrder(label){
+    await flushOrderSaves();
+    const savedOrder = await saveOpenOrder({ label, items: [] });
+    activeOrderId = savedOrder.id;
+    activeOrderDirty = false;
+    cart = savedOrder.items.map(item => ({ ...item }));
+    renderCart();
+    renderOpenOrders();
+  }
+
+  async function startNewOrder(){
+    const label = window.prompt("Ingresa el número de mesa o el nombre del cliente.");
+    if(label === null) return;
+    try{
+      await createOrder(label);
+    }catch(err){
+      toast(err.message || "No se pudo crear la orden.");
+    }
+  }
+
+  async function selectOrder(orderId){
+    if(orderId === activeOrderId) return;
+    try{
+      await flushOrderSaves();
+      const order = getOpenOrders().find(item => item.id === orderId);
+      if(!order){
+        throw new Error("La orden ya no está disponible. Actualiza la pantalla.");
+      }
+      activeOrderId = order.id;
+      activeOrderDirty = false;
+      cart = order.items.map(item => ({ ...item }));
+      renderCart();
+      renderOpenOrders();
+    }catch(err){
+      toast("No se pudo cambiar de orden. " + (err.message || "Inténtalo de nuevo."));
+    }
+  }
 
   function addToCart(p){
+    if(!activeOrderId){
+      const label = window.prompt("Ingresa el número de mesa o el nombre del cliente para iniciar la orden.");
+      if(label === null) return;
+      createOrder(label).then(() => addProductToCart(p)).catch(err => {
+        toast(err.message || "No se pudo crear la orden.");
+      });
+      return;
+    }
+    addProductToCart(p);
+  }
+
+  function addProductToCart(p){
     const existing = cart.find(i => i.id === p.id);
     if(existing){ existing.qty += 1; }
     else{ cart.push({ id: p.id, name: p.name, price: p.price, qty: 1 }); }
     renderCart();
+    enqueueOrderSave();
   }
   function changeQty(id, delta){
     const item = cart.find(i => i.id === id);
@@ -62,10 +181,12 @@
     item.qty += delta;
     if(item.qty <= 0){ cart = cart.filter(i => i.id !== id); }
     renderCart();
+    enqueueOrderSave();
   }
   function removeItem(id){
     cart = cart.filter(i => i.id !== id);
     renderCart();
+    enqueueOrderSave();
   }
 
   /* Sin IVA: el subtotal es igual al total y no se calcula ningún impuesto. */
@@ -98,12 +219,29 @@
       cartList.appendChild(row);
     });
     document.getElementById("sumTotal").textContent = CRC(totals().total);
+    const activeOrder = getOpenOrders().find(order => order.id === activeOrderId);
+    currentOrderLabel.textContent = activeOrder ? activeOrder.label : "Sin orden seleccionada";
+    document.getElementById("btnCancelarOrden").disabled = !activeOrderId;
+    document.getElementById("btnCobrar").disabled = !activeOrder || cart.length === 0;
   }
 
-  document.getElementById("btnLimpiar").addEventListener("click", () => {
-    if(cart.length === 0) return;
-    cart = [];
-    renderCart();
+  document.getElementById("btnNuevaOrden").addEventListener("click", startNewOrder);
+  document.getElementById("btnCancelarOrden").addEventListener("click", async () => {
+    const activeOrder = getOpenOrders().find(order => order.id === activeOrderId);
+    if(!activeOrderId) return;
+    const label = activeOrder ? activeOrder.label : "la orden seleccionada";
+    if(!window.confirm("¿Cancelar " + label + "? Se eliminarán sus productos.")) return;
+    try{
+      if(activeOrder) await flushOrderSaves();
+      await deleteOpenOrder(activeOrderId);
+      activeOrderId = null;
+      activeOrderDirty = false;
+      cart = [];
+      renderCart();
+      renderOpenOrders();
+    }catch(err){
+      toast("No se pudo cancelar la orden. " + (err.message || "Inténtalo de nuevo."));
+    }
   });
 
   /* ---------- Modal de cobro ---------- */
@@ -131,18 +269,25 @@
   /* Registra el pago en Firestore solo después de validar la forma de pago. */
   let isCharging = false;
   async function cobrar(method, paymentAmounts){
-    if(cart.length === 0 || isCharging) return;
+    if(cart.length === 0 || !activeOrderId || isCharging) return;
     const { subtotal, iva, total } = totals();
+    const orderId = activeOrderId;
     const buttons = [...payOverlay.querySelectorAll("button")];
     const receiptPaymentAmounts = paymentAmounts || { [method]: total };
     isCharging = true;
     buttons.forEach(button => { button.disabled = true; });
     try{
-      const invoiceNumber = await registerSale(cart, method, undefined, undefined, paymentAmounts);
+      await flushOrderSaves();
+      const invoiceNumber = await registerSale(
+        cart, method, undefined, undefined, paymentAmounts, orderId
+      );
       fillTicket({ subtotal, iva, total, paymentAmounts: receiptPaymentAmounts, invoiceNumber });
       payOverlay.hidden = true;
+      activeOrderId = null;
+      activeOrderDirty = false;
       cart = [];
       renderCart();
+      renderOpenOrders();
       const labels = { cash: "efectivo", card: "tarjeta", sinpe: "SINPE", split: "métodos combinados" };
       toast("Venta cobrada con " + labels[method] + " correctamente \u2713");
     }catch(err){
@@ -279,17 +424,27 @@
     toastTimer = setTimeout(() => el.classList.remove("toast--show"), 2200);
   }
 
-  /* ---------- Estado siempre limpio al entrar a la pantalla ----------
-     Si el navegador restaura la página desde su caché (bfcache) al navegar
-     con atrás/adelante, el JS no se re-ejecuta y el modal podría quedar
-     abierto tal como estaba. Esto garantiza que la pantalla siempre
-     arranca en blanco: sin carrito y sin el modal de cobro abierto. */
+  function renderSyncedData(){
+    renderGrid();
+    renderOpenOrders();
+    if(activeOrderId && !getOpenOrders().some(order => order.id === activeOrderId)
+      && !activeOrderDirty && pendingOrderSaveCount === 0 && !isCharging){
+      activeOrderId = null;
+      cart = [];
+    }else if(activeOrderId && !activeOrderDirty && pendingOrderSaveCount === 0){
+      const activeOrder = getOpenOrders().find(order => order.id === activeOrderId);
+      if(activeOrder) cart = activeOrder.items.map(item => ({ ...item }));
+    }
+    renderCart();
+  }
+
+  /* Al volver desde la caché del navegador se cierra el modal, pero se conserva la orden activa. */
   function resetScreen(){
     payOverlay.hidden = true;
-    cart = [];
+    renderOpenOrders();
     renderCart();
   }
   window.addEventListener("pageshow", resetScreen);
-  window.addEventListener("vv:cloud-sync", renderGrid);
+  window.addEventListener("vv:cloud-sync", renderSyncedData);
   resetScreen();
 })();
