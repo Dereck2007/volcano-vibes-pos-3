@@ -81,7 +81,7 @@
   <section class="panel">
     <div class="panel__head">
       <h2>Historial de registros</h2>
-      <p>Elige el turno para consultar sus registros y totales por método. El historial se conserva al cerrar cada turno.</p>
+      <p>Elige el turno para consultar sus registros, totales por método y caja de cierre guardada.</p>
     </div>
     <div class="manual-filters">
       <div>
@@ -99,7 +99,8 @@
         <thead><tr><th>Método</th><th>Registros</th><th>Total del turno</th></tr></thead>
         <tbody></tbody>
       </table>
-      <p class="empty-msg" id="emptyManualTotals">No hay montos para mostrar en este turno.</p>
+      <p class="empty-msg" id="emptyManualTotals">No hay montos registrados ni caja de cierre guardada para este turno.</p>
+      <p class="manual-form-hint" id="cashCloseShiftStatus" role="status" aria-live="polite" hidden></p>
     </div>
     <div class="table-wrap manual-table-wrap">
       <table id="manualEntriesTable">

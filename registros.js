@@ -79,6 +79,13 @@
     return Array.from(choices.values()).sort((a, b) => b.openedAt - a.openedAt);
   }
 
+  function getSavedCashCloseAmounts(selectedShiftId){
+    const closure = window.VV.loadClosures().find(item => item.dayId === selectedShiftId);
+    const saved = cashCloseEntries.find(item => item.shiftId === selectedShiftId);
+    return closure && closure.cashClose && closure.cashClose.amounts
+      || saved && saved.amounts;
+  }
+
   function renderHistory(){
     const historyStatus = document.getElementById("manualHistoryStatus");
     if(manualPaymentsSyncError){
@@ -180,6 +187,32 @@
       entriesBody.appendChild(row);
     });
     document.getElementById("emptyManualEntries").style.display = selectedEntries.length ? "none" : "block";
+
+    const savedCashClose = getSavedCashCloseAmounts(selectedShiftId);
+    if(savedCashClose && typeof savedCashClose === "object"){
+      [
+        ["Caja de cierre · Efectivo", savedCashClose.cash],
+        ["Caja de cierre · Tarjeta", savedCashClose.card],
+        ["Caja de cierre · SINPE", savedCashClose.sinpe]
+      ].forEach(([name, amount]) => {
+        const row = document.createElement("tr");
+        [name, "—", window.VV.CRC(Number(amount) || 0)].forEach((value, index) => {
+          const cell = document.createElement("td");
+          cell.textContent = value;
+          if(index > 0) cell.className = "num money";
+          row.appendChild(cell);
+        });
+        totalsBody.appendChild(row);
+      });
+    }
+    document.getElementById("emptyManualTotals").style.display =
+      totals.size || savedCashClose ? "none" : "block";
+    const cashCloseStatus = document.getElementById("cashCloseShiftStatus");
+    cashCloseStatus.hidden = !cashCloseSyncError;
+    cashCloseStatus.textContent = cashCloseSyncError
+      ? "No se pudo sincronizar la caja de cierre: "
+        + (cashCloseSyncError.message || String(cashCloseSyncError))
+      : "";
   }
 
   function toast(message){
@@ -203,14 +236,19 @@
     const saved = cashCloseEntries.find(item => item.shiftId === shiftId);
     const savedAmounts = saved && saved.amounts && typeof saved.amounts === "object"
       ? saved.amounts : null;
-    const salesAmounts = shiftConfirmed
-      ? window.VV.getSalesPaymentTotals(window.VV.getOpenDaySales())
-      : null;
+    const sales = shiftConfirmed ? window.VV.getOpenDaySales() : [];
+    const salesAmounts = shiftConfirmed ? window.VV.getSalesPaymentTotals(sales) : null;
+    const latestSaleAt = sales.reduce((latest, sale) => {
+      const timestamp = Number(sale.ts) || Date.parse(sale.createdAt) || 0;
+      return Math.max(latest, timestamp);
+    }, 0);
+    const savedAfterLatestSale = !!savedAmounts
+      && (!latestSaleAt || Number(saved.savedAt) >= latestSaleAt);
+    const amountsToDisplay = savedAfterLatestSale ? savedAmounts : salesAmounts;
     if(cashCloseForm.dataset.dirty !== "true"){
-      const amounts = savedAmounts || salesAmounts;
-      document.getElementById("cashCloseCash").value = amounts ? String(amounts.cash) : "";
-      document.getElementById("cashCloseCard").value = amounts ? String(amounts.card) : "";
-      document.getElementById("cashCloseSinpe").value = amounts ? String(amounts.sinpe) : "";
+      document.getElementById("cashCloseCash").value = amountsToDisplay ? String(amountsToDisplay.cash) : "";
+      document.getElementById("cashCloseCard").value = amountsToDisplay ? String(amountsToDisplay.card) : "";
+      document.getElementById("cashCloseSinpe").value = amountsToDisplay ? String(amountsToDisplay.sinpe) : "";
     }
 
     const actionsDisabled = !shiftConfirmed || !cashCloseSubscriptionReady
@@ -234,10 +272,12 @@
         ? "Hay cambios sin guardar; el reporte conservará el último cierre guardado."
         : "Hay importes sin guardar; no aparecerán en el reporte hasta guardarlos.";
     }else if(saved && savedAmounts){
-      status.textContent = "Guardado manualmente "
-        + displayDateTime(saved.savedAt) + ". La hora oficial será la del cierre del turno.";
+      status.textContent = savedAfterLatestSale
+        ? "Guardado manualmente " + displayDateTime(saved.savedAt)
+          + ". La hora oficial será la del cierre del turno."
+        : "Hay ventas posteriores al último guardado. Se muestran los totales actuales; pulsa Guardar caja de cierre para actualizar la tabla.";
     }else{
-      status.textContent = "Montos calculados desde las ventas; no se guardan hasta pulsar Guardar caja de cierre o Cerrar turno.";
+      status.textContent = "Montos calculados desde las ventas; pulsa Guardar caja de cierre para actualizar la tabla del reporte.";
     }
   }
 
@@ -290,6 +330,7 @@
       });
       cashCloseEntries = cashCloseEntries.filter(item => item.shiftId !== saved.shiftId).concat(saved);
       cashCloseForm.dataset.dirty = "false";
+      renderHistory();
       toast("Caja de cierre guardada para el turno actual.");
     }catch(err){
       console.error("No se pudo guardar la caja de cierre:", err);
@@ -373,6 +414,7 @@
         cashCloseSubscriptionReady = true;
         cashCloseSyncError = null;
         renderCashClose();
+        renderHistory();
       }, err => {
         if(unsubscribeCashClose){
           unsubscribeCashClose();
@@ -382,6 +424,7 @@
         cashCloseSyncError = err;
         console.error("Error en los cierres de caja:", err);
         renderCashClose();
+        renderHistory();
       });
       renderHistory();
       renderCashClose();

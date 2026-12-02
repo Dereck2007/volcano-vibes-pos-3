@@ -11,7 +11,6 @@
   let investmentContributions = [];
   let investmentLoadError = null;
   let cashCloseEntries = [];
-  let cashCloseSyncError = null;
   let unsubscribeCashClose = null;
 
   /* ---------- Reloj ---------- */
@@ -438,66 +437,20 @@
     return Number.isFinite(date.getTime()) ? date.toLocaleDateString("es-CR") : "—";
   }
 
-  function renderCashClosures(){
-    const body = document.querySelector("#tableCashClosures tbody");
-    const empty = document.getElementById("emptyCashClosures");
-    const syncStatus = document.getElementById("cashClosureSyncStatus");
-    const closures = getCashClosuresForCurrentMonth();
-    body.replaceChildren();
-    closures.forEach(closure => {
-      const amounts = closure.cashClose && closure.cashClose.amounts;
-      const hasManualClose = amounts && typeof amounts === "object";
-      const closeDate = displayCashCloseDate(closure);
-      const values = hasManualClose
-        ? [
-          displayBusinessDate(closure.businessDate),
-          closeDate,
-          CRC(amounts.cash),
-          CRC(amounts.card),
-          CRC(amounts.sinpe),
-          CRC((Number(amounts.cash) || 0) + (Number(amounts.card) || 0) + (Number(amounts.sinpe) || 0))
-        ]
-        : [displayBusinessDate(closure.businessDate), closeDate, "No registrado", "No registrado", "No registrado", "—"];
-      const row = document.createElement("tr");
-      values.forEach((value, index) => {
-        const cell = document.createElement("td");
-        cell.textContent = String(value);
-        if(index > 1) cell.className = "num";
-        row.appendChild(cell);
-      });
-      body.appendChild(row);
-    });
-    empty.textContent = cashCloseSyncError
-      ? "No se pudieron sincronizar las cajas de cierre."
-      : "No hay cajas de cierre guardadas este mes.";
-    empty.style.display = closures.length ? "none" : "block";
-    syncStatus.hidden = !cashCloseSyncError;
-    syncStatus.textContent = cashCloseSyncError
-      ? "No se pudo sincronizar la caja de cierre: "
-        + (cashCloseSyncError.message || String(cashCloseSyncError))
-      : "";
-  }
-
   function startCashCloseSubscription(){
     if(!window.VV.isCloudReady() || unsubscribeCashClose) return;
     try{
       unsubscribeCashClose = window.VV.subscribeCashCloseEntries(entries => {
         cashCloseEntries = entries;
-        cashCloseSyncError = null;
-        renderCashClosures();
       }, error => {
-        cashCloseSyncError = error;
         console.error("No se pudieron sincronizar las cajas de cierre:", error);
-        renderCashClosures();
         if(unsubscribeCashClose){
           unsubscribeCashClose();
           unsubscribeCashClose = null;
         }
       });
     }catch(error){
-      cashCloseSyncError = error;
       console.error("No se pudo iniciar la sincronización de cajas de cierre:", error);
-      renderCashClosures();
     }
   }
 
@@ -574,7 +527,6 @@
       document.getElementById("emptyMonth").textContent = "No se recibieron datos de Firestore.";
       document.getElementById("emptyDay").style.display = "block";
       document.getElementById("emptyMonth").style.display = "block";
-      renderCashClosures();
       return;
     }
     day = loadDay();
@@ -609,7 +561,6 @@
       tr.innerHTML = `<td>${escapeHtml(r.product)}</td><td class="num">${r.qty}</td><td class="num money">${CRC(r.total)}</td>`;
       monthBody.appendChild(tr);
     });
-    renderCashClosures();
   }
 
   /* =========================================================

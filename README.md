@@ -49,7 +49,8 @@ En "Ventas y reportes" ahora hay un panel **Resumen financiero** que resta los g
 - La pantalla conserva el **Historial de registros** de solo lectura, con filtros por turno y método, totales por método y detalle. El historial se sincroniza en tiempo real.
 - Se quitaron de esta pantalla el formulario de catálogo de métodos y el formulario para crear registros manuales. Los documentos históricos de `metodos_cobro` y `registros_manuales` se conservan y siguen disponibles en el historial; no se eliminan.
 - El formulario **Caja de cierre del turno** precarga efectivo, tarjeta y SINPE con los totales vendidos por método; los valores no se guardan automáticamente. Se pueden ajustar y guardar por separado, sin modificar ventas ni ganancias.
-- **Guardar caja de cierre** guarda esos importes en `volcano_vibes/admin/cierres_caja`; actualiza la tabla de caja de cierre en los reportes PDF/Excel, pero no modifica las ventas ni la ganancia. El turno abierto aparece como preliminar hasta que se cierre.
+- Si se registran ventas después del último guardado de caja, los campos vuelven a mostrar los totales actuales. Un ajuste de caja guardado después de la venta más reciente se conserva al volver a entrar.
+- **Guardar caja de cierre** guarda esos importes en `volcano_vibes/admin/cierres_caja`; actualiza la caja del turno seleccionado dentro del **Historial de registros** y los reportes PDF/Excel, pero no modifica las ventas ni la ganancia. El turno abierto aparece como preliminar hasta que se cierre.
 - **Cerrar turno** conserva el flujo habitual de cierre. Usa los últimos importes de caja guardados, si existen; no guarda automáticamente campos que se hayan editado sin guardar.
 - Al cerrar el turno, los importes guardados se copian al registro de cierre correspondiente. Los turnos cerrados sin importes guardados aparecen con CRC 0 en el PDF.
 
