@@ -6,6 +6,11 @@
   const totalsBody = document.querySelector("#manualTotalsTable tbody");
   const methodFilter = document.getElementById("manualMethodFilter");
   const shiftFilter = document.getElementById("manualShiftFilter");
+  const closedCashCloseForm = document.getElementById("closedCashCloseForm");
+  const btnEditClosedCashClose = document.getElementById("btnEditClosedCashClose");
+  const btnSaveClosedCashClose = document.getElementById("btnSaveClosedCashClose");
+  const btnRemoveClosedCashClose = document.getElementById("btnRemoveClosedCashClose");
+  const btnClearOpenCashClose = document.getElementById("btnClearOpenCashClose");
   let methods = [];
   let entries = [];
   let cashCloseEntries = [];
@@ -16,7 +21,10 @@
   let cashCloseSubscriptionReady = false;
   let cashCloseSyncError = null;
   let activeCashCloseShiftId = "";
+  let editingClosedShiftId = "";
   let isSavingCashClose = false;
+  let isClearingCashClose = false;
+  let isCorrectingCashClose = false;
   let isClosingShift = false;
   let toastTimer = null;
 
@@ -111,13 +119,29 @@
         ? "No hay turnos disponibles" : "Esperando Firestore…");
       shiftFilter.disabled = true;
     }else{
-      shiftFilter.disabled = false;
+      shiftFilter.disabled = isCorrectingCashClose;
       choices.forEach(shift => {
         const label = `${shift.isOpen ? "Turno actual" : "Turno anterior"} · ${displayDate(shift.businessDate)} · ${displayTime(shift.openedAt)}`;
         addOption(shiftFilter, shift.id, label);
       });
       shiftFilter.value = selectedShiftId;
     }
+    if(editingClosedShiftId && editingClosedShiftId !== selectedShiftId){
+      closeClosedCashCloseEditor();
+    }
+    const selectedShift = choices.find(shift => shift.id === selectedShiftId);
+    const selectedClosure = window.VV.loadClosures().find(closure => closure.dayId === selectedShiftId);
+    const canCorrectClosedShift = !!selectedShift && !selectedShift.isOpen && !!selectedClosure;
+    btnEditClosedCashClose.disabled = !canCorrectClosedShift
+      || !cashCloseSubscriptionReady || !window.VV.isCloudReady() || isCorrectingCashClose;
+    closedCashCloseForm.hidden = !editingClosedShiftId || editingClosedShiftId !== selectedShiftId;
+    btnSaveClosedCashClose.disabled = isCorrectingCashClose
+      || !editingClosedShiftId || !window.VV.isCloudReady();
+    const existingClosedAmounts = editingClosedShiftId
+      ? getSavedCashCloseAmounts(editingClosedShiftId) : null;
+    btnRemoveClosedCashClose.hidden = !existingClosedAmounts;
+    btnRemoveClosedCashClose.disabled = isCorrectingCashClose
+      || !cashCloseSubscriptionReady || !window.VV.isCloudReady();
 
     const methodNames = new Map(methods.map(method => [method.id, String(method.name || "Método anterior")]));
     entries.forEach(entry => {
@@ -245,6 +269,7 @@
     const savedAfterLatestSale = !!savedAmounts
       && (!latestSaleAt || Number(saved.savedAt) >= latestSaleAt);
     const amountsToDisplay = savedAfterLatestSale ? savedAmounts : salesAmounts;
+    const canCloseTurn = cashCloseForm.dataset.dirty !== "true" && savedAfterLatestSale;
     if(cashCloseForm.dataset.dirty !== "true"){
       document.getElementById("cashCloseCash").value = amountsToDisplay ? String(amountsToDisplay.cash) : "";
       document.getElementById("cashCloseCard").value = amountsToDisplay ? String(amountsToDisplay.card) : "";
@@ -252,9 +277,11 @@
     }
 
     const actionsDisabled = !shiftConfirmed || !cashCloseSubscriptionReady
-      || !window.VV.isCloudReady() || isSavingCashClose || isClosingShift;
+      || !window.VV.isCloudReady() || isSavingCashClose || isClearingCashClose || isClosingShift;
     document.getElementById("btnSaveCashClose").disabled = actionsDisabled;
-    document.getElementById("btnCierreDia").disabled = actionsDisabled;
+    document.getElementById("btnCierreDia").disabled = actionsDisabled || !canCloseTurn;
+    btnClearOpenCashClose.hidden = !savedAmounts;
+    btnClearOpenCashClose.disabled = actionsDisabled || !savedAmounts;
     const status = document.getElementById("cashCloseStatus");
     if(cashCloseSyncError){
       status.textContent = "No se pudo sincronizar la caja de cierre: "
@@ -265,19 +292,21 @@
       status.textContent = "Conectando la caja de cierre con Firestore…";
     }else if(isSavingCashClose){
       status.textContent = "Guardando los importes de cierre en Firestore…";
+    }else if(isClearingCashClose){
+      status.textContent = "Quitando los importes de caja guardados para este turno…";
     }else if(isClosingShift){
       status.textContent = "Cerrando el turno…";
     }else if(cashCloseForm.dataset.dirty === "true"){
       status.textContent = saved
-        ? "Hay cambios sin guardar; el reporte conservará el último cierre guardado."
-        : "Hay importes sin guardar; no aparecerán en el reporte hasta guardarlos.";
+        ? "Hay cambios sin guardar. Guarda la caja actualizada antes de cerrar el turno."
+        : "Guarda estos importes antes de cerrar el turno; no se guardan automáticamente.";
     }else if(saved && savedAmounts){
       status.textContent = savedAfterLatestSale
         ? "Guardado manualmente " + displayDateTime(saved.savedAt)
           + ". La hora oficial será la del cierre del turno."
-        : "Hay ventas posteriores al último guardado. Se muestran los totales actuales; pulsa Guardar caja de cierre para actualizar la tabla.";
+        : "Hay ventas posteriores al último guardado. Guarda los totales actuales antes de cerrar el turno.";
     }else{
-      status.textContent = "Montos calculados desde las ventas; pulsa Guardar caja de cierre para actualizar la tabla del reporte.";
+      status.textContent = "La caja aún no está guardada. Guarda los montos antes de cerrar el turno.";
     }
   }
 
@@ -288,12 +317,8 @@
     });
   });
 
-  function readCashCloseAmounts(){
-    const values = [
-      document.getElementById("cashCloseCash").value.trim(),
-      document.getElementById("cashCloseCard").value.trim(),
-      document.getElementById("cashCloseSinpe").value.trim()
-    ];
+  function readCashCloseAmounts(inputIds = ["cashCloseCash", "cashCloseCard", "cashCloseSinpe"]){
+    const values = inputIds.map(id => document.getElementById(id).value.trim());
     if(values.some(value => value === "")){
       throw new TypeError("Ingresa un monto para efectivo, tarjeta y SINPE.");
     }
@@ -307,6 +332,105 @@
     }
     return amounts;
   }
+
+  function closeClosedCashCloseEditor(){
+    editingClosedShiftId = "";
+    closedCashCloseForm.reset();
+    closedCashCloseForm.hidden = true;
+    document.getElementById("closedCashCloseShiftLabel").textContent = "";
+  }
+
+  btnEditClosedCashClose.addEventListener("click", () => {
+    const shiftId = shiftFilter.value;
+    const closure = window.VV.loadClosures().find(item => item.dayId === shiftId);
+    if(!closure || shiftId === window.VV.getOpenDay().id){
+      toast("Selecciona un turno cerrado para corregir su caja.");
+      return;
+    }
+    editingClosedShiftId = shiftId;
+    const amounts = getSavedCashCloseAmounts(shiftId);
+    document.getElementById("closedCashCloseCash").value =
+      amounts ? String(amounts.cash) : "";
+    document.getElementById("closedCashCloseCard").value =
+      amounts ? String(amounts.card) : "";
+    document.getElementById("closedCashCloseSinpe").value =
+      amounts ? String(amounts.sinpe) : "";
+    document.getElementById("closedCashCloseShiftLabel").textContent =
+      `Corrección de caja · turno del ${displayDate(closure.businessDate)} · cerrado ${displayDateTime(closure.closedAt)}`;
+    closedCashCloseForm.hidden = false;
+    renderHistory();
+  });
+
+  document.getElementById("btnCancelClosedCashClose").addEventListener("click", () => {
+    closeClosedCashCloseEditor();
+    renderHistory();
+  });
+
+  closedCashCloseForm.addEventListener("submit", async event => {
+    event.preventDefault();
+    if(isCorrectingCashClose || btnSaveClosedCashClose.disabled) return;
+    let amounts;
+    try{
+      amounts = readCashCloseAmounts([
+        "closedCashCloseCash", "closedCashCloseCard", "closedCashCloseSinpe"
+      ]);
+    }catch(err){
+      toast(err.message);
+      return;
+    }
+    const shiftId = editingClosedShiftId;
+    if(!shiftId || shiftId !== shiftFilter.value){
+      toast("El turno seleccionado cambió. Selecciónalo de nuevo antes de corregir.");
+      closeClosedCashCloseEditor();
+      renderHistory();
+      return;
+    }
+    isCorrectingCashClose = true;
+    renderHistory();
+    try{
+      const saved = await window.VV.updateClosedCashCloseAmounts({
+        expectedShiftId: shiftId,
+        amounts
+      });
+      cashCloseEntries = cashCloseEntries.filter(item => item.shiftId !== saved.shiftId).concat(saved);
+      closeClosedCashCloseEditor();
+      renderHistory();
+      toast("Caja de cierre corregida para el turno seleccionado. Las ventas no cambiaron.");
+    }catch(err){
+      console.error("No se pudo corregir la caja del turno cerrado:", err);
+      toast("No se pudo corregir la caja. " + (err.message || "Inténtalo de nuevo."));
+    }finally{
+      isCorrectingCashClose = false;
+      renderHistory();
+    }
+  });
+
+  btnRemoveClosedCashClose.addEventListener("click", async () => {
+    if(isCorrectingCashClose || btnRemoveClosedCashClose.disabled || !editingClosedShiftId) return;
+    const shiftId = editingClosedShiftId;
+    if(shiftId !== shiftFilter.value){
+      toast("El turno seleccionado cambió. Selecciónalo de nuevo antes de quitar la caja.");
+      closeClosedCashCloseEditor();
+      renderHistory();
+      return;
+    }
+    if(!window.confirm("¿Quitar solo los importes de caja guardados para este turno? Las ventas y el cierre del turno se conservarán.")) return;
+    isCorrectingCashClose = true;
+    renderHistory();
+    try{
+      await window.VV.removeClosedCashCloseAmounts({ expectedShiftId: shiftId });
+      cashCloseEntries = cashCloseEntries.filter(item => item.shiftId !== shiftId);
+      closeClosedCashCloseEditor();
+      renderHistory();
+      toast("Se quitaron los importes de caja. Las ventas y el cierre del turno se conservaron.");
+    }catch(err){
+      console.error("No se pudieron quitar los importes de caja:", err);
+      toast("No se pudieron quitar los importes. " + (err.message || "Inténtalo de nuevo."));
+    }finally{
+      isCorrectingCashClose = false;
+      renderHistory();
+    }
+  });
 
   cashCloseForm.addEventListener("submit", async event => {
     event.preventDefault();
@@ -341,11 +465,40 @@
     }
   });
 
+  btnClearOpenCashClose.addEventListener("click", async () => {
+    if(isClearingCashClose || btnClearOpenCashClose.disabled) return;
+    const shift = window.VV.getOpenDay();
+    if(!shift.id || shift.id !== activeCashCloseShiftId){
+      toast("El turno cambió. Actualiza la pantalla antes de quitar la caja.");
+      return;
+    }
+    const unsavedMessage = cashCloseForm.dataset.dirty === "true"
+      ? " También se descartarán los cambios que aún no guardaste."
+      : "";
+    if(!window.confirm("¿Quitar solo los importes guardados de caja de este turno abierto? Las ventas no cambiarán."
+      + unsavedMessage)) return;
+    isClearingCashClose = true;
+    renderCashClose();
+    try{
+      await window.VV.removeOpenCashCloseAmounts({ expectedShiftId: shift.id });
+      cashCloseEntries = cashCloseEntries.filter(item => item.shiftId !== shift.id);
+      cashCloseForm.dataset.dirty = "false";
+      renderCashClose();
+      toast("Se quitaron los importes de caja guardados. Las ventas se conservaron.");
+    }catch(err){
+      console.error("No se pudieron quitar los importes de caja del turno actual:", err);
+      toast("No se pudieron quitar los importes. " + (err.message || "Inténtalo de nuevo."));
+    }finally{
+      isClearingCashClose = false;
+      renderCashClose();
+    }
+  });
+
   document.getElementById("btnCierreDia").addEventListener("click", async () => {
     const button = document.getElementById("btnCierreDia");
     if(isClosingShift || button.disabled) return;
     const shift = window.VV.getOpenDay();
-    if(!window.confirm("¿Cerrar el día? Las cifras de hoy volverán a ₡0. Lo registrado queda guardado.")) return;
+    if(!window.confirm("La caja de cierre ya está guardada para este turno. ¿Cerrar turno? Las ventas y los importes de caja quedarán asociados a este turno.")) return;
     isClosingShift = true;
     renderCashClose();
     try{

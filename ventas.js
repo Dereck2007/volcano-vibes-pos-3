@@ -2,7 +2,8 @@
   "use strict";
   const {
     CRC, escapeHtml, monthKey, getOpenDay, loadDay, loadArchive, loadExpenseDay, loadExpenseArchive,
-    getMonthRows, getOpenDaySales, getOpenDayExpenses, getSalesPaymentTotals, loadClosures,
+    getMonthRows, getSalesReportingMonth, getExpenseReportingMonth, getOpenDaySales, getOpenDayExpenses,
+    getSalesPaymentTotals, loadClosures,
     loadInvestmentContributions, registerInvestmentContribution,
     editInvestmentContributionDescription, annulInvestmentContribution
   } = window.VV;
@@ -69,9 +70,282 @@
 
   function getMonthSales(){
     const month = monthKey(getOpenDay().businessDate);
+    const closuresByDayId = getSalesClosuresByDayId();
     return loadArchive().concat(loadDay().items)
-      .filter(item => item.businessDate && monthKey(item.businessDate) === month);
+      .filter(item => getSalesReportingMonth(item, closuresByDayId) === month);
   }
+
+  const salesHistoryShift = document.getElementById("salesHistoryShift");
+  const salesHistoryMethod = document.getElementById("salesHistoryMethod");
+  const salesMonthFilter = document.getElementById("salesMonthFilter");
+  let lastHistoryCurrentMonth = "";
+
+  function getAllSales(){
+    const records = new Map();
+    loadArchive().concat(loadDay().items).forEach(sale => {
+      const fallbackKey = JSON.stringify([
+        sale.dayId, sale.businessDate, sale.invoiceNumber, sale.time, sale.product, sale.qty,
+        sale.unit, sale.total, sale.paymentMethod, sale.ts
+      ]);
+      const key = sale.id ? "id:" + sale.id
+        : sale.operationId ? "operation:" + JSON.stringify([
+          sale.operationId, sale.invoiceNumber, sale.product || sale.name, sale.qty,
+          sale.unit, sale.total, sale.paymentMethod, sale.time, sale.ts
+        ])
+          : "legacy:" + fallbackKey;
+      if(!records.has(key)) records.set(key, sale);
+    });
+    return Array.from(records.values());
+  }
+
+  function getSalesClosuresByDayId(){
+    return new Map(loadClosures()
+      .filter(closure => closure && closure.dayId)
+      .map(closure => [closure.dayId, closure]));
+  }
+
+  function saleHistoryShiftChoices(sales){
+    const choices = new Map();
+    loadClosures().forEach(closure => {
+      if(!closure || !closure.dayId) return;
+      choices.set(closure.dayId, {
+        id: closure.dayId,
+        businessDate: closure.businessDate || "",
+        openedAt: Number(closure.openedAt) || 0,
+        isOpen: false
+      });
+    });
+    sales.forEach(sale => {
+      const businessDate = sale.businessDate || sale.date || "";
+      const id = sale.dayId || (businessDate ? "legacy-" + businessDate : "");
+      if(!id || choices.has(id)) return;
+      choices.set(id, { id, businessDate, openedAt: Number(sale.openedAt) || 0, isOpen: false });
+    });
+    const open = getOpenDay();
+    if(open && open.id && open.id !== "loading"){
+      choices.set(open.id, {
+        id: open.id,
+        businessDate: open.businessDate || "",
+        openedAt: Number(open.openedAt) || 0,
+        isOpen: true
+      });
+    }
+    return Array.from(choices.values()).sort((a, b) =>
+      Number(b.openedAt) - Number(a.openedAt)
+      || String(b.businessDate).localeCompare(String(a.businessDate))
+    );
+  }
+
+  function groupSalesByInvoice(sales){
+    const groups = new Map();
+    sales.forEach((sale, index) => {
+      const saleId = sale.invoiceNumber || sale.operationId || sale.id || "sale-" + index;
+      const group = groups.get(saleId) || {
+        id: saleId,
+        invoiceNumber: sale.invoiceNumber || sale.operationId || sale.id || "—",
+        method: paymentKey(sale),
+        methodLabel: paymentLabel(sale),
+        timestamp: Number(sale.ts) || Date.parse(sale.createdAt) || 0,
+        lines: [],
+        total: 0
+      };
+      group.lines.push(sale);
+      group.total += Number(sale.total) || 0;
+      group.timestamp = Math.max(group.timestamp, Number(sale.ts) || Date.parse(sale.createdAt) || 0);
+      groups.set(saleId, group);
+    });
+    return Array.from(groups.values()).sort((a, b) => b.timestamp - a.timestamp);
+  }
+
+  function renderSalesHistory(){
+    const sales = getAllSales();
+    const shifts = saleHistoryShiftChoices(sales);
+    const previousShift = salesHistoryShift.value;
+    salesHistoryShift.replaceChildren();
+    if(!shifts.length){
+      const option = document.createElement("option");
+      option.value = "";
+      option.textContent = window.VV.hasCloudSnapshot() ? "No hay turnos disponibles" : "Esperando Firestore…";
+      salesHistoryShift.appendChild(option);
+      salesHistoryShift.disabled = true;
+    }else{
+      salesHistoryShift.disabled = false;
+      shifts.forEach(shift => {
+        const option = document.createElement("option");
+        option.value = shift.id;
+        const date = displayBusinessDate(shift.businessDate);
+        const openedAt = shift.openedAt
+          ? new Date(shift.openedAt).toLocaleTimeString("es-CR", { hour: "2-digit", minute: "2-digit", hourCycle: "h23" })
+          : "—";
+        option.textContent = `${shift.isOpen ? "Turno actual" : "Turno anterior"} · ${date} · ${openedAt}`;
+        salesHistoryShift.appendChild(option);
+      });
+      salesHistoryShift.value = shifts.some(shift => shift.id === previousShift)
+        ? previousShift : shifts[0].id;
+    }
+
+    const selectedShiftId = salesHistoryShift.value;
+    const selectedMethod = salesHistoryMethod.value;
+    const allShiftSales = sales.filter(sale => {
+      const businessDate = sale.businessDate || sale.date || "";
+      const shiftId = sale.dayId || (businessDate ? "legacy-" + businessDate : "");
+      return shiftId === selectedShiftId;
+    });
+    const groups = groupSalesByInvoice(allShiftSales)
+      .filter(group => !selectedMethod || group.method === selectedMethod);
+
+    const methodLabels = {
+      cash: "Efectivo",
+      card: "Tarjeta",
+      sinpe: "SINPE",
+      split: "Pago combinado",
+      unclassified: "Sin método"
+    };
+    const totals = new Map();
+    groups.forEach(group => {
+      const summary = totals.get(group.method) || {
+        label: methodLabels[group.method] || group.methodLabel,
+        count: 0,
+        lines: 0,
+        amount: 0
+      };
+      summary.count += 1;
+      summary.lines += group.lines.length;
+      summary.amount += group.total;
+      totals.set(group.method, summary);
+    });
+
+    const totalsBody = document.querySelector("#salesHistoryTotals tbody");
+    totalsBody.replaceChildren();
+    Array.from(totals.values()).sort((a, b) => a.label.localeCompare(b.label, "es"))
+      .forEach(summary => {
+        const row = document.createElement("tr");
+        [summary.label, String(summary.count), String(summary.lines), CRC(summary.amount)].forEach((value, index) => {
+          const cell = document.createElement("td");
+          cell.textContent = value;
+          if(index > 0) cell.className = index === 3 ? "num money" : "num";
+          row.appendChild(cell);
+        });
+        totalsBody.appendChild(row);
+      });
+    if(groups.length){
+      const totalRow = document.createElement("tr");
+      totalRow.className = "sales-history-total-row";
+      const totalAmount = groups.reduce((sum, group) => sum + group.total, 0);
+      const totalLines = groups.reduce((sum, group) => sum + group.lines.length, 0);
+      ["Total", String(groups.length), String(totalLines), CRC(totalAmount)].forEach((value, index) => {
+        const cell = document.createElement("td");
+        cell.textContent = value;
+        if(index > 0) cell.className = index === 3 ? "num money" : "num";
+        totalRow.appendChild(cell);
+      });
+      totalsBody.appendChild(totalRow);
+    }
+    document.getElementById("emptySalesHistoryTotals").style.display = totals.size ? "none" : "block";
+
+    const detailsBody = document.querySelector("#salesHistoryDetails tbody");
+    detailsBody.replaceChildren();
+    groups.forEach(group => group.lines.forEach(sale => {
+      const row = document.createElement("tr");
+      const date = sale.businessDate || sale.date || "";
+      const values = [
+        displayBusinessDate(date),
+        sale.time || (sale.ts ? new Date(Number(sale.ts)).toLocaleTimeString("es-CR", {
+          hour: "2-digit", minute: "2-digit", hourCycle: "h23"
+        }) : "—"),
+        group.invoiceNumber,
+        sale.product || sale.name || "—",
+        String(Number(sale.qty) || 0),
+        group.methodLabel,
+        CRC(Number(sale.total) || 0)
+      ];
+      values.forEach((value, index) => {
+        const cell = document.createElement("td");
+        cell.textContent = value;
+        if(index === 4) cell.className = "num";
+        if(index === 6) cell.className = "num money";
+        row.appendChild(cell);
+      });
+      detailsBody.appendChild(row);
+    }));
+    document.getElementById("emptySalesHistoryDetails").style.display = groups.length ? "none" : "block";
+  }
+
+  function renderMonthHistory(){
+    const sales = getAllSales();
+    const currentMonth = monthKey(getOpenDay().businessDate);
+    const closuresByDayId = getSalesClosuresByDayId();
+    const months = new Set([currentMonth]);
+    sales.forEach(sale => {
+      const reportMonth = getSalesReportingMonth(sale, closuresByDayId);
+      if(reportMonth) months.add(reportMonth);
+    });
+    const monthChoices = Array.from(months).sort((a, b) => b.localeCompare(a));
+    const monthChanged = lastHistoryCurrentMonth && lastHistoryCurrentMonth !== currentMonth;
+    const selectedMonth = !monthChanged && monthChoices.includes(salesMonthFilter.value)
+      ? salesMonthFilter.value : currentMonth;
+    lastHistoryCurrentMonth = currentMonth;
+    salesMonthFilter.replaceChildren();
+    monthChoices.forEach(month => {
+      const [year, monthNumber] = month.split("-").map(Number);
+      const option = document.createElement("option");
+      option.value = month;
+      option.textContent = new Date(year, monthNumber - 1, 1)
+        .toLocaleDateString("es-CR", { month: "long", year: "numeric" });
+      salesMonthFilter.appendChild(option);
+    });
+    salesMonthFilter.value = selectedMonth;
+
+    const monthLabel = getSalesMonthLabel(selectedMonth);
+    document.getElementById("histSub").textContent =
+      "Ventas agrupadas por producto durante " + monthLabel + ".";
+
+    const rows = getSalesProductSummary(getSalesForMonth(selectedMonth));
+    const monthBody = document.querySelector("#tableMonth tbody");
+    monthBody.replaceChildren();
+    rows.forEach(item => {
+      const tr = document.createElement("tr");
+      [item.product, String(item.qty), CRC(item.total)].forEach((value, index) => {
+        const cell = document.createElement("td");
+        cell.textContent = value;
+        if(index > 0) cell.className = index === 2 ? "num money" : "num";
+        tr.appendChild(cell);
+      });
+      monthBody.appendChild(tr);
+    });
+    const emptyMonth = document.getElementById("emptyMonth");
+    emptyMonth.textContent = window.VV.hasCloudSnapshot()
+      ? "No hay ventas registradas durante " + monthLabel + "."
+      : "No se recibieron datos de Firestore.";
+    emptyMonth.style.display = rows.length ? "none" : "block";
+  }
+
+  function getSalesForMonth(month){
+    const closuresByDayId = getSalesClosuresByDayId();
+    return getAllSales().filter(sale => getSalesReportingMonth(sale, closuresByDayId) === month);
+  }
+
+  function getSalesProductSummary(sales){
+    const rowsByProduct = new Map();
+    sales.forEach(sale => {
+      const product = sale.product || sale.name || "Sin nombre";
+      const row = rowsByProduct.get(product) || { product, qty: 0, total: 0 };
+      row.qty += Number(sale.qty) || 0;
+      row.total += Number(sale.total) || 0;
+      rowsByProduct.set(product, row);
+    });
+    return Array.from(rowsByProduct.values()).sort((a, b) => b.total - a.total);
+  }
+
+  function getSalesMonthLabel(month){
+    const [year, monthNumber] = month.split("-").map(Number);
+    return new Date(year, monthNumber - 1, 1)
+      .toLocaleDateString("es-CR", { month: "long", year: "numeric" });
+  }
+
+  salesHistoryShift.addEventListener("change", renderSalesHistory);
+  salesHistoryMethod.addEventListener("change", renderSalesHistory);
+  salesMonthFilter.addEventListener("change", renderMonthHistory);
   function uniqueExpenseRecords(records){
     const seen = new Set();
     return records.filter(item => {
@@ -88,8 +362,11 @@
   }
   function getMonthExpenses(){
     const month = monthKey(getOpenDay().businessDate);
+    const closuresByDayId = new Map(loadClosures()
+      .filter(closure => closure && closure.dayId)
+      .map(closure => [closure.dayId, closure]));
     return uniqueExpenseRecords(loadExpenseArchive().concat(loadExpenseDay().items)
-      .filter(item => item.businessDate && monthKey(item.businessDate) === month))
+      .filter(item => getExpenseReportingMonth(item, closuresByDayId) === month))
       .sort((a, b) => (Number(a.ts) || 0) - (Number(b.ts) || 0));
   }
   function expenseReportRow(expense){
@@ -114,6 +391,21 @@
     if(!Number.isFinite(date.getTime())) return "";
     return date.getFullYear() + "-" + String(date.getMonth() + 1).padStart(2, "0")
       + "-" + String(date.getDate()).padStart(2, "0");
+  }
+  function getInvestmentReportingMonth(contribution, closuresByDayId){
+    let closure = contribution.dayId && closuresByDayId.get(contribution.dayId);
+    if(!closure && Number(contribution.creadoEn) > 0){
+      const matchingClosures = Array.from(closuresByDayId.values()).filter(item => {
+        const openedAt = Number(item.openedAt) || 0;
+        const closedAt = Number(item.closedAt) || 0;
+        const createdAt = Number(contribution.creadoEn);
+        return openedAt > 0 && closedAt > 0 && createdAt >= openedAt && createdAt <= closedAt;
+      });
+      if(matchingClosures.length === 1) closure = matchingClosures[0];
+    }
+    const closedDate = closure && closure.closedAt ? localDateKey(closure.closedAt) : "";
+    const date = closedDate || contribution.businessDate || localDateKey(contribution.fecha);
+    return date ? monthKey(date) : "";
   }
   function investmentDateTimestamp(dateString){
     const [year, month, dayOfMonth] = dateString.split("-").map(Number);
@@ -141,6 +433,9 @@
   function getInvestmentFinancials(){
     const businessDate = getOpenDay().businessDate;
     const currentMonth = monthKey(businessDate);
+    const closuresByDayId = new Map(loadClosures()
+      .filter(closure => closure && closure.dayId)
+      .map(closure => [closure.dayId, closure]));
     const validContributions = investmentContributions.filter(item =>
       item && !item.anulado && Number.isSafeInteger(Number(item.monto)) && Number(item.monto) > 0);
     return {
@@ -148,7 +443,7 @@
         .filter(item => localDateKey(item.fecha) === businessDate)
         .reduce((sum, item) => sum + Number(item.monto), 0),
       month: validContributions
-        .filter(item => localDateKey(item.fecha).slice(0, 7) === currentMonth)
+        .filter(item => getInvestmentReportingMonth(item, closuresByDayId) === currentMonth)
         .reduce((sum, item) => sum + Number(item.monto), 0)
     };
   }
@@ -386,7 +681,12 @@
     const currentMonth = monthKey(getOpenDay().businessDate);
     const savedByShift = new Map(cashCloseEntries.map(entry => [entry.shiftId, entry]));
     const closures = loadClosures()
-      .filter(closure => closure.businessDate && monthKey(closure.businessDate) === currentMonth)
+      .filter(closure => {
+        const closedAt = Number(closure.closedAt) || 0;
+        const closedDate = closedAt > 0 ? localDateKey(closedAt) : "";
+        const reportMonth = closedDate ? monthKey(closedDate) : monthKey(closure.businessDate || "");
+        return reportMonth === currentMonth;
+      })
       .map(closure => {
         if(closure.cashClose && closure.cashClose.amounts) return closure;
         const saved = savedByShift.get(closure.dayId);
@@ -527,6 +827,8 @@
       document.getElementById("emptyMonth").textContent = "No se recibieron datos de Firestore.";
       document.getElementById("emptyDay").style.display = "block";
       document.getElementById("emptyMonth").style.display = "block";
+      renderMonthHistory();
+      renderSalesHistory();
       return;
     }
     day = loadDay();
@@ -553,14 +855,8 @@
       dayBody.appendChild(tr);
     });
 
-    const monthBody = document.querySelector("#tableMonth tbody");
-    monthBody.innerHTML = "";
-    document.getElementById("emptyMonth").style.display = monthRows.length ? "none" : "block";
-    monthRows.forEach(r => {
-      const tr = document.createElement("tr");
-      tr.innerHTML = `<td>${escapeHtml(r.product)}</td><td class="num">${r.qty}</td><td class="num money">${CRC(r.total)}</td>`;
-      monthBody.appendChild(tr);
-    });
+    renderMonthHistory();
+    renderSalesHistory();
   }
 
   /* =========================================================
@@ -573,6 +869,394 @@
     const digits = String(Math.abs(v)).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
     return (v < 0 ? "-" : "") + "CRC " + digits;
   };
+
+  function getSelectedMonthSalesReport(){
+    const month = salesMonthFilter.value || monthKey(getOpenDay().businessDate);
+    const sales = getSalesForMonth(month).sort((a, b) =>
+      String(a.businessDate || a.date || "").localeCompare(String(b.businessDate || b.date || ""))
+      || String(a.time || "").localeCompare(String(b.time || ""), "es", { numeric: true })
+      || (Number(a.ts) || 0) - (Number(b.ts) || 0)
+    );
+    const total = sumTotal(sales);
+    return {
+      month,
+      monthLabel: getSalesMonthLabel(month),
+      sales,
+      productRows: getSalesProductSummary(sales),
+      invoices: groupSalesByInvoice(sales),
+      shifts: getSalesShiftGroups(sales),
+      total,
+      totalUnits: sales.reduce((sum, sale) => sum + (Number(sale.qty) || 0), 0),
+      payments: getSalesPaymentTotals(sales)
+    };
+  }
+
+  function getSalesShiftGroups(sales){
+    const closures = new Map(loadClosures()
+      .filter(closure => closure && closure.dayId)
+      .map(closure => [closure.dayId, closure]));
+    const openDay = getOpenDay();
+    const shifts = new Map();
+    sales.forEach(sale => {
+      const businessDate = sale.businessDate || sale.date || "";
+      const shiftId = sale.dayId || (businessDate ? "legacy-" + businessDate : "legacy-unknown");
+      const closure = closures.get(shiftId);
+      const open = openDay.id === shiftId ? openDay : null;
+      const saleTimestamp = Number(sale.ts) || Date.parse(sale.createdAt) || 0;
+      const shift = shifts.get(shiftId) || {
+        id: shiftId,
+        businessDate: (closure && closure.businessDate) || (open && open.businessDate) || businessDate,
+        openedAt: Number((closure && closure.openedAt) || (open && open.openedAt) || sale.openedAt) || 0,
+        closedAt: Number((closure && closure.closedAt) || 0),
+        firstSaleAt: saleTimestamp,
+        sales: []
+      };
+      if(saleTimestamp && (!shift.firstSaleAt || saleTimestamp < shift.firstSaleAt)){
+        shift.firstSaleAt = saleTimestamp;
+      }
+      shift.sales.push(sale);
+      shifts.set(shiftId, shift);
+    });
+
+    const ordered = Array.from(shifts.values()).sort((a, b) =>
+      String(a.businessDate).localeCompare(String(b.businessDate))
+      || (a.openedAt || a.firstSaleAt) - (b.openedAt || b.firstSaleAt)
+      || a.id.localeCompare(b.id)
+    );
+    const turnNumbers = new Map();
+    return ordered.map(shift => {
+      const turnNumber = (turnNumbers.get(shift.businessDate) || 0) + 1;
+      turnNumbers.set(shift.businessDate, turnNumber);
+      return {
+        ...shift,
+        label: "Turno " + turnNumber,
+        invoices: groupSalesByInvoice(shift.sales),
+        total: sumTotal(shift.sales),
+        totalUnits: shift.sales.reduce((sum, sale) => sum + (Number(sale.qty) || 0), 0),
+        payments: getSalesPaymentTotals(shift.sales)
+      };
+    });
+  }
+
+  function salesShiftTime(value){
+    const timestamp = Number(value);
+    return Number.isFinite(timestamp) && timestamp > 0
+      ? new Date(timestamp).toLocaleTimeString("es-CR", {
+        hour: "2-digit", minute: "2-digit", hourCycle: "h23"
+      })
+      : "—";
+  }
+
+  function salesShiftCloseDate(value){
+    const timestamp = Number(value);
+    return Number.isFinite(timestamp) && timestamp > 0
+      ? displayBusinessDate(localDateKey(timestamp))
+      : "—";
+  }
+
+  document.getElementById("btnMonthPdf").addEventListener("click", () => {
+    try{
+      if(!window.VV.hasCloudSnapshot()){
+        toast("Espera a que se sincronicen las ventas antes de descargar el informe.");
+        return;
+      }
+      if(!window.jspdf || !window.jspdf.jsPDF){
+        toast("No se pudo cargar la librería de PDF. Revisa tu conexión a internet.");
+        return;
+      }
+      const doc = new window.jspdf.jsPDF({ orientation: "landscape", unit: "mm", format: "a4" });
+      if(typeof doc.autoTable !== "function"){
+        toast("No se pudo cargar el módulo de tablas del PDF. Revisa tu conexión a internet.");
+        return;
+      }
+      const report = getSelectedMonthSalesReport();
+      const left = 14;
+      const right = doc.internal.pageSize.getWidth() - left;
+
+      doc.setTextColor(22, 35, 52);
+      doc.setFont("helvetica", "bold");
+      doc.setFontSize(19);
+      doc.text("Volcano Vibes · Informe mensual de ventas", left, 18);
+      doc.setFont("helvetica", "normal");
+      doc.setFontSize(12);
+      doc.text(report.monthLabel, left, 26);
+      doc.autoTable({
+        startY: 32,
+        margin: { left, right: left },
+        head: [["Resumen", "Valor"]],
+        body: [
+          ["Facturas", String(report.invoices.length)],
+          ["Líneas de venta", String(report.sales.length)],
+          ["Unidades vendidas", String(report.totalUnits)],
+          ["Efectivo", pdfMoney(report.payments.cash)],
+          ["Tarjeta", pdfMoney(report.payments.card)],
+          ["SINPE", pdfMoney(report.payments.sinpe)],
+          ["Sin método", pdfMoney(report.payments.unclassified)],
+          ["Total vendido", pdfMoney(report.total)]
+        ],
+        theme: "grid",
+        styles: { font: "helvetica", fontSize: 9, cellPadding: 2.2 },
+        headStyles: { fillColor: [22, 35, 52], textColor: [255, 255, 255] },
+        columnStyles: { 1: { halign: "right", cellWidth: 42 } }
+      });
+
+      const shiftSummaryBody = report.shifts.length
+        ? report.shifts.map(shift => [
+          displayBusinessDate(shift.businessDate),
+          shift.label,
+          salesShiftCloseDate(shift.closedAt),
+          salesShiftTime(shift.openedAt),
+          salesShiftTime(shift.closedAt),
+          String(shift.invoices.length),
+          pdfMoney(shift.payments.cash),
+          pdfMoney(shift.payments.card),
+          pdfMoney(shift.payments.sinpe),
+          pdfMoney(shift.payments.unclassified),
+          pdfMoney(shift.total)
+        ])
+        : [[{ content: "No hay ventas registradas durante este mes.", colSpan: 11, styles: { halign: "center" } }]];
+      doc.autoTable({
+        startY: doc.lastAutoTable.finalY + 8,
+        margin: { left, right: left },
+        head: [["Fecha del turno", "Turno", "Fecha de cierre", "Apertura", "Cierre", "Facturas", "Efectivo", "Tarjeta", "SINPE", "Sin método", "Total turno"]],
+        body: shiftSummaryBody,
+        foot: [["", "", "", "", "", "", "", "", "", "TOTAL DEL MES", pdfMoney(report.total)]],
+        showFoot: "lastPage",
+        theme: "grid",
+        styles: { font: "helvetica", fontSize: 7, cellPadding: 1.7 },
+        headStyles: { fillColor: [182, 56, 53], textColor: [255, 255, 255] },
+        footStyles: { fillColor: [22, 35, 52], textColor: [255, 255, 255], fontStyle: "bold" },
+        columnStyles: {
+          0: { cellWidth: 23 }, 1: { cellWidth: 15 }, 2: { cellWidth: 23 },
+          3: { cellWidth: 14 }, 4: { cellWidth: 14 }, 5: { halign: "center", cellWidth: 14 },
+          6: { halign: "right", cellWidth: 27 }, 7: { halign: "right", cellWidth: 27 },
+          8: { halign: "right", cellWidth: 23 }, 9: { halign: "right", cellWidth: 25 },
+          10: { halign: "right", cellWidth: 27 }
+        }
+      });
+
+      doc.addPage();
+      let sectionY = 18;
+      report.shifts.forEach(shift => {
+        if(sectionY > doc.internal.pageSize.getHeight() - 52){
+          doc.addPage();
+          sectionY = 18;
+        }
+        doc.setTextColor(22, 35, 52);
+        doc.setFont("helvetica", "bold");
+        doc.setFontSize(13);
+        doc.text(`${displayBusinessDate(shift.businessDate)} · ${shift.label}`, left, sectionY);
+        doc.setFont("helvetica", "normal");
+        doc.setFontSize(9);
+        doc.text(
+          `Abrió: ${salesShiftTime(shift.openedAt)} · Cerró: ${salesShiftCloseDate(shift.closedAt)} ${salesShiftTime(shift.closedAt)}`,
+          left, sectionY + 6
+        );
+        doc.text(`Facturas: ${shift.invoices.length} · Total vendido: ${pdfMoney(shift.total)}`, left, sectionY + 11);
+        doc.autoTable({
+          startY: sectionY + 15,
+          margin: { left, right: left },
+          head: [["Hora", "Factura", "Producto", "Cant.", "Método de pago", "Total"]],
+          body: shift.sales.map(sale => [
+            sale.time || "—",
+            sale.invoiceNumber || sale.operationId || "—",
+            sale.product || sale.name || "—",
+            String(Number(sale.qty) || 0),
+            paymentLabel(sale),
+            pdfMoney(sale.total)
+          ]),
+          foot: [["", "", "", String(shift.totalUnits), "TOTAL DEL TURNO", pdfMoney(shift.total)]],
+          showFoot: "lastPage",
+          theme: "striped",
+          styles: { font: "helvetica", fontSize: 8, cellPadding: 2 },
+          headStyles: { fillColor: [182, 56, 53], textColor: [255, 255, 255] },
+          footStyles: { fillColor: [22, 35, 52], textColor: [255, 255, 255], fontStyle: "bold" },
+          columnStyles: {
+            0: { cellWidth: 20 }, 1: { cellWidth: 28 }, 2: { cellWidth: 75 },
+            3: { halign: "center", cellWidth: 17 }, 4: { cellWidth: 55 },
+            5: { halign: "right", cellWidth: 38 }
+          }
+        });
+        sectionY = doc.lastAutoTable.finalY + 10;
+      });
+
+      doc.addPage();
+      doc.setTextColor(22, 35, 52);
+      doc.setFont("helvetica", "bold");
+      doc.setFontSize(16);
+      doc.text("Consolidado por producto · " + report.monthLabel, left, 20);
+      const productBody = report.productRows.length
+        ? report.productRows.map(row => [row.product, String(row.qty), pdfMoney(row.total)])
+        : [[{ content: "No hay productos vendidos durante este mes.", colSpan: 3, styles: { halign: "center" } }]];
+      doc.autoTable({
+        startY: 27,
+        margin: { left, right: left },
+        head: [["Producto", "Cantidad", "Total vendido"]],
+        body: productBody,
+        foot: [["TOTAL DEL MES", String(report.totalUnits), pdfMoney(report.total)]],
+        showFoot: "lastPage",
+        theme: "striped",
+        styles: { font: "helvetica", fontSize: 9, cellPadding: 2.6 },
+        headStyles: { fillColor: [182, 56, 53], textColor: [255, 255, 255] },
+        footStyles: { fillColor: [22, 35, 52], textColor: [255, 255, 255], fontStyle: "bold" },
+        columnStyles: { 1: { halign: "center", cellWidth: 32 }, 2: { halign: "right", cellWidth: 42 } }
+      });
+      const pages = doc.internal.getNumberOfPages();
+      for(let page = 1; page <= pages; page++){
+        doc.setPage(page);
+        doc.setFont("helvetica", "normal");
+        doc.setFontSize(8);
+        doc.setTextColor(120, 120, 120);
+        doc.text(`Volcano Vibes · ${report.monthLabel} · Página ${page} de ${pages}`,
+          doc.internal.pageSize.getWidth() / 2, doc.internal.pageSize.getHeight() - 7, { align: "center" });
+      }
+      doc.save(`volcano-vibes-ventas-${report.month}.pdf`);
+    }catch(error){
+      console.error("Error al generar el PDF mensual:", error);
+      toast("No se pudo generar el PDF mensual: " + (error && error.message ? error.message : "error desconocido"));
+    }
+  });
+
+  document.getElementById("btnMonthXlsx").addEventListener("click", () => {
+    try{
+      if(!window.VV.hasCloudSnapshot()){
+        toast("Espera a que se sincronicen las ventas antes de descargar el informe.");
+        return;
+      }
+      if(typeof XLSX === "undefined"){
+        toast("No se pudo cargar la librería de Excel. Revisa tu conexión a internet.");
+        return;
+      }
+      const report = getSelectedMonthSalesReport();
+      const moneyFormat = '"₡"#,##0;[Red]-"₡"#,##0';
+      const headerStyle = {
+        font: { bold: true, color: { rgb: "FFFFFF" } },
+        fill: { patternType: "solid", fgColor: { rgb: "B63835" } },
+        alignment: { vertical: "center" }
+      };
+      const totalStyle = {
+        font: { bold: true, color: { rgb: "FFFFFF" } },
+        fill: { patternType: "solid", fgColor: { rgb: "162334" } }
+      };
+      const applyHeader = (worksheet, columns) => {
+        columns.forEach((_, column) => {
+          const cell = worksheet[XLSX.utils.encode_cell({ r: 0, c: column })];
+          if(cell) cell.s = headerStyle;
+        });
+      };
+
+      const summaryRows = [
+        ["Concepto", "Valor"],
+        ["Mes", report.monthLabel],
+        ["Facturas", report.invoices.length],
+        ["Líneas de venta", report.sales.length],
+        ["Unidades vendidas", report.totalUnits],
+        ["Efectivo", report.payments.cash],
+        ["Tarjeta", report.payments.card],
+        ["SINPE", report.payments.sinpe],
+        ["Sin método", report.payments.unclassified],
+        ["Total vendido", report.total]
+      ];
+      const summarySheet = XLSX.utils.aoa_to_sheet(summaryRows);
+      summarySheet["!cols"] = [{ wch: 26 }, { wch: 24 }];
+      applyHeader(summarySheet, summaryRows[0]);
+      [6, 7, 8, 9, 10].forEach(row => {
+        const cell = summarySheet["B" + (row + 1)];
+        if(cell) cell.z = moneyFormat;
+      });
+      summarySheet["B10"].s = totalStyle;
+      summarySheet["A10"].s = totalStyle;
+
+      const productRows = [
+        ["Producto", "Cantidad", "Total vendido"],
+        ...report.productRows.map(row => [row.product, row.qty, row.total]),
+        ["TOTAL DEL MES", report.totalUnits, report.total]
+      ];
+      const productSheet = XLSX.utils.aoa_to_sheet(productRows);
+      productSheet["!cols"] = [{ wch: 42 }, { wch: 14 }, { wch: 20 }];
+      applyHeader(productSheet, productRows[0]);
+      const productTotalRow = productRows.length;
+      productSheet["B" + productTotalRow].s = totalStyle;
+      productSheet["C" + productTotalRow].s = totalStyle;
+      productSheet["C" + productTotalRow].z = moneyFormat;
+      productSheet["A" + productTotalRow].s = totalStyle;
+
+      const shiftRows = [
+        ["Fecha del turno", "Turno", "Fecha de cierre", "Apertura", "Cierre", "Facturas", "Líneas", "Unidades", "Efectivo", "Tarjeta", "SINPE", "Sin método", "Total del turno"],
+        ...report.shifts.map(shift => [
+          shift.businessDate,
+          shift.label,
+          salesShiftCloseDate(shift.closedAt),
+          salesShiftTime(shift.openedAt),
+          salesShiftTime(shift.closedAt),
+          shift.invoices.length,
+          shift.sales.length,
+          shift.totalUnits,
+          shift.payments.cash,
+          shift.payments.card,
+          shift.payments.sinpe,
+          shift.payments.unclassified,
+          shift.total
+        ]),
+        ["TOTAL DEL MES", "", "", "", "", report.invoices.length, report.sales.length, report.totalUnits,
+          report.payments.cash, report.payments.card, report.payments.sinpe,
+          report.payments.unclassified, report.total]
+      ];
+      const shiftSheet = XLSX.utils.aoa_to_sheet(shiftRows);
+      shiftSheet["!cols"] = [
+        { wch: 16 }, { wch: 12 }, { wch: 16 }, { wch: 12 }, { wch: 12 }, { wch: 12 },
+        { wch: 10 }, { wch: 12 }, { wch: 16 }, { wch: 16 }, { wch: 16 }, { wch: 16 },
+        { wch: 18 }
+      ];
+      applyHeader(shiftSheet, shiftRows[0]);
+      const shiftTotalRow = shiftRows.length;
+      for(let column = 0; column < shiftRows[0].length; column++){
+        const cell = shiftSheet[XLSX.utils.encode_cell({ r: shiftTotalRow - 1, c: column })];
+        if(cell) cell.s = totalStyle;
+      }
+      for(let row = 1; row < shiftTotalRow; row++){
+        for(let column = 8; column <= 12; column++){
+          const cell = shiftSheet[XLSX.utils.encode_cell({ r: row, c: column })];
+          if(cell) cell.z = moneyFormat;
+        }
+      }
+      shiftSheet["!autofilter"] = { ref: "A1:M" + (shiftRows.length - 1) };
+
+      const detailRows = [
+        ["Fecha de venta", "Turno", "Fecha de cierre", "Hora", "Factura", "Producto", "Cantidad", "Método de pago", "Total"],
+        ...report.shifts.flatMap(shift => shift.sales.map(sale => [
+          sale.businessDate || sale.date || "",
+          shift.label,
+          salesShiftCloseDate(shift.closedAt),
+          sale.time || "",
+          sale.invoiceNumber || sale.operationId || "",
+          sale.product || sale.name || "",
+          Number(sale.qty) || 0,
+          paymentLabel(sale),
+          Number(sale.total) || 0
+        ])),
+        ["", "", "", "", "", "", "", "TOTAL DEL MES", report.total]
+      ];
+      const detailSheet = XLSX.utils.aoa_to_sheet(detailRows);
+      detailSheet["!cols"] = [{ wch: 15 }, { wch: 12 }, { wch: 15 }, { wch: 10 }, { wch: 20 }, { wch: 42 }, { wch: 12 }, { wch: 28 }, { wch: 18 }];
+      applyHeader(detailSheet, detailRows[0]);
+      const detailTotalRow = detailRows.length;
+      detailSheet["H" + detailTotalRow].s = totalStyle;
+      detailSheet["I" + detailTotalRow].s = totalStyle;
+      detailSheet["I" + detailTotalRow].z = moneyFormat;
+      detailSheet["!autofilter"] = { ref: "A1:I" + (detailRows.length - 1) };
+
+      const workbook = XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(workbook, summarySheet, "Resumen mensual");
+      XLSX.utils.book_append_sheet(workbook, shiftSheet, "Resumen por turno");
+      XLSX.utils.book_append_sheet(workbook, productSheet, "Consolidado");
+      XLSX.utils.book_append_sheet(workbook, detailSheet, "Detalle de ventas");
+      XLSX.writeFile(workbook, `volcano-vibes-ventas-${report.month}.xlsx`);
+    }catch(error){
+      console.error("Error al generar el Excel mensual:", error);
+      toast("No se pudo generar el Excel mensual: " + (error && error.message ? error.message : "error desconocido"));
+    }
+  });
 
   document.getElementById("btnPdf").addEventListener("click", () => {
     try{
@@ -879,69 +1563,73 @@
           const turns = Array.from(turnMetadata.values())
             .sort((a, b) => a.openedAt - b.openedAt || String(a.id).localeCompare(String(b.id)))
             .map(turn => ({ ...turn, sales: salesByTurn.get(turn.id) || [] }));
-          const dayBody = [];
           turns.forEach((turn, turnIndex) => {
-            if(turns.length > 1){
-              dayBody.push([{
-                content: `Turno ${turnIndex + 1}`,
-                colSpan: 5,
-                styles: { fontStyle: "bold", fillColor: [236, 240, 244], textColor: DARK }
-              }]);
+            if(pageHeight - dayTableY < 35){
+              doc.addPage();
+              dayTableY = 20;
+              doc.setFont("helvetica", "bold");
+              doc.setFontSize(10);
+              doc.setTextColor(DARK[0], DARK[1], DARK[2]);
+              doc.text(`Fecha de negocio: ${dateLabel}`, left, dayTableY + 4);
             }
-            if(!turn.sales.length){
-              dayBody.push([{
+            const turnLabel = `Turno ${turnIndex + 1}`;
+            doc.setFont("helvetica", "bold");
+            doc.setFontSize(9);
+            doc.setTextColor(DARK[0], DARK[1], DARK[2]);
+            doc.text(turnLabel, left, dayTableY + 11);
+
+            const turnBody = turn.sales.length
+              ? turn.sales.sort((a, b) =>
+                String(a.time || "").localeCompare(String(b.time || ""), "es", { numeric: true })
+                || (Number(a.ts) || 0) - (Number(b.ts) || 0))
+                .map(sale => [
+                  sale.time || "", sale.product, String(sale.qty), paymentLabel(sale), pdfMoney(sale.total)
+                ])
+              : [[{
                 content: "Sin ventas registradas en este turno.",
                 colSpan: 5,
                 styles: { halign: "center", textColor: [120, 120, 120] }
-              }]);
-            }
-            turn.sales.sort((a, b) =>
-              String(a.time || "").localeCompare(String(b.time || ""), "es", { numeric: true })
-              || (Number(a.ts) || 0) - (Number(b.ts) || 0))
-              .forEach(sale => dayBody.push([
-                sale.time || "", sale.product, String(sale.qty), paymentLabel(sale), pdfMoney(sale.total)
-              ]));
-          });
+              }]];
 
-          doc.autoTable({
-            ...salesTableStyle,
-            startY: dayTableY + 7,
-            margin: { left, right: left },
-            head: [["Hora", "Producto", "Cant.", "Método", "Total"]],
-            body: dayBody,
-            foot: [["", "TOTAL DEL DÍA",
-              String(salesForDate.reduce((sum, sale) => sum + (Number(sale.qty) || 0), 0)),
-              "", pdfMoney(sumTotal(salesForDate))]],
-            showFoot: "lastPage"
-          });
-          const cashCloseRows = cashClosures
-            .filter(closure => closure.businessDate === businessDate)
-            .map((closure, turnIndex) => {
-              const amounts = closure.cashClose && closure.cashClose.amounts || {};
-              const cash = Number(amounts.cash) || 0;
-              const card = Number(amounts.card) || 0;
-              const sinpe = Number(amounts.sinpe) || 0;
-              const turnNumber = turns.findIndex(turn => turn.id === closure.dayId) + 1;
-              return [`Turno ${turnNumber || turnIndex + 1}`, pdfMoney(cash), pdfMoney(card), pdfMoney(sinpe)];
-            });
-          if(cashCloseRows.length){
             doc.autoTable({
-              startY: doc.lastAutoTable.finalY + 2,
+              ...salesTableStyle,
+              startY: dayTableY + 14,
               margin: { left, right: left },
-              head: [["Caja de cierre · turno", "Efectivo", "Tarjeta", "SINPE"]],
-              body: cashCloseRows,
-              theme: "grid",
-              styles: { font: "helvetica", fontSize: 8, cellPadding: 2, lineColor: [210, 215, 222], lineWidth: 0.2 },
-              headStyles: { fillColor: DARK, textColor: [255, 255, 255], fontStyle: "bold" },
-              columnStyles: {
-                0: { cellWidth: 65 },
-                1: { halign: "right", cellWidth: 36 },
-                2: { halign: "right", cellWidth: 36 },
-                3: { halign: "right", cellWidth: 36 }
-              }
+              head: [["Hora", "Producto", "Cant.", "Método", "Total"]],
+              body: turnBody,
+              foot: [["", "TOTAL DEL TURNO",
+                String(turn.sales.reduce((sum, sale) => sum + (Number(sale.qty) || 0), 0)),
+                "", pdfMoney(sumTotal(turn.sales))]],
+              showFoot: "lastPage"
             });
-          }
-          dayTableY = doc.lastAutoTable.finalY + 8;
+
+            const closure = cashClosures.find(item => item.dayId === turn.id);
+            if(closure){
+              const amounts = closure.cashClose && closure.cashClose.amounts || {};
+              doc.autoTable({
+                startY: doc.lastAutoTable.finalY + 2,
+                margin: { left, right: left },
+                head: [["Caja de cierre", "Efectivo", "Tarjeta", "SINPE"]],
+                body: [[
+                  turnLabel,
+                  pdfMoney(Number(amounts.cash) || 0),
+                  pdfMoney(Number(amounts.card) || 0),
+                  pdfMoney(Number(amounts.sinpe) || 0)
+                ]],
+                pageBreak: "avoid",
+                theme: "grid",
+                styles: { font: "helvetica", fontSize: 8, cellPadding: 2, lineColor: [210, 215, 222], lineWidth: 0.2 },
+                headStyles: { fillColor: DARK, textColor: [255, 255, 255], fontStyle: "bold" },
+                columnStyles: {
+                  0: { cellWidth: 65 },
+                  1: { halign: "right", cellWidth: 36 },
+                  2: { halign: "right", cellWidth: 36 },
+                  3: { halign: "right", cellWidth: 36 }
+                }
+              });
+            }
+            dayTableY = doc.lastAutoTable.finalY + 8;
+          });
         });
 
       const monthSalesQty = salesMonth.reduce((sum, sale) => sum + (Number(sale.qty) || 0), 0);
@@ -956,54 +1644,6 @@
         theme: "plain",
         styles: { font: "helvetica", fontSize: 9, cellPadding: 2.6, fillColor: DARK, textColor: [255, 255, 255], fontStyle: "bold" },
         columnStyles: { 0: { cellWidth: 128 }, 1: { halign: "right", cellWidth: 46 } }
-      });
-
-      /* --- Caja de cierre por turno --- */
-      const cashClosureRows = cashClosures.map(closure => {
-        const amounts = closure.cashClose && closure.cashClose.amounts;
-        const closeDate = displayCashCloseDate(closure);
-        if(!amounts || typeof amounts !== "object"){
-          return [
-            displayBusinessDate(closure.businessDate), closeDate,
-            pdfMoney(0), pdfMoney(0), pdfMoney(0), pdfMoney(0)
-          ];
-        }
-        const cash = Number(amounts.cash) || 0;
-        const card = Number(amounts.card) || 0;
-        const sinpe = Number(amounts.sinpe) || 0;
-        return [
-          displayBusinessDate(closure.businessDate), closeDate,
-          pdfMoney(cash), pdfMoney(card), pdfMoney(sinpe), pdfMoney(cash + card + sinpe)
-        ];
-      });
-      doc.addPage();
-      doc.setTextColor(15, 20, 24);
-      doc.setFont("helvetica", "bold");
-      doc.setFontSize(15);
-      doc.text("Caja de cierre por turno", left, 20);
-      doc.setFont("helvetica", "normal");
-      doc.setFontSize(10);
-      doc.setTextColor(90, 90, 90);
-      doc.text("Importes guardados en Caja de cierre; los turnos abiertos muestran valores preliminares.", left, 27);
-      doc.autoTable({
-        startY: 32,
-        margin: { left, right: left },
-        head: [["Fecha del turno", "Fecha y hora del cierre", "Efectivo", "Tarjeta", "SINPE", "Total informado"]],
-        body: cashClosureRows.length
-          ? cashClosureRows
-          : [[{ content: "No hay turnos cerrados este mes.", colSpan: 6, styles: { halign: "center", textColor: [120, 120, 120] } }]],
-        theme: "striped",
-        styles: { font: "helvetica", fontSize: 8.5, cellPadding: 2.5 },
-        headStyles: { fillColor: RED, textColor: [255, 255, 255] },
-        alternateRowStyles: { fillColor: [247, 248, 250] },
-        columnStyles: {
-          0: { cellWidth: 24 },
-          1: { cellWidth: 34 },
-          2: { halign: "right", cellWidth: 27 },
-          3: { halign: "right", cellWidth: 27 },
-          4: { halign: "right", cellWidth: 27 },
-          5: { halign: "right", cellWidth: 30 }
-        }
       });
 
       /* --- Detalle: gastos del día --- */

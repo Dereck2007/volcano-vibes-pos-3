@@ -282,6 +282,8 @@ window.VV = (function(){
       socioNombre: String(record.socioNombre || ""),
       monto: Number(record.monto),
       fecha: timestamp(record.fecha),
+      ...(record.dayId ? { dayId: String(record.dayId) } : {}),
+      ...(record.businessDate ? { businessDate: String(record.businessDate) } : {}),
       descripcion: String(record.descripcion || ""),
       creadoEn: timestamp(investmentTimestampMillis(record.creadoEn) || Date.now()),
       descripcionEditadaEn: record.descripcionEditadaEn == null
@@ -1139,15 +1141,34 @@ window.VV = (function(){
     });
   }
 
+  function getRecordReportingMonth(record, closuresByDayId){
+    if(!record) return "";
+    const closure = record.dayId && (closuresByDayId instanceof Map
+      ? closuresByDayId.get(record.dayId)
+      : loadClosures().find(item => item && item.dayId === record.dayId));
+    const closedAt = closure ? manualPaymentMillis(closure.closedAt) : 0;
+    const date = closedAt
+      ? localDateFromTimestamp(closedAt)
+      : record.businessDate || record.date || "";
+    return /^\d{4}-\d{2}-\d{2}$/.test(date) ? monthKey(date) : "";
+  }
+
+  function getSalesReportingMonth(sale, closuresByDayId){
+    return getRecordReportingMonth(sale, closuresByDayId);
+  }
+
+  function getExpenseReportingMonth(expense, closuresByDayId){
+    return getRecordReportingMonth(expense, closuresByDayId);
+  }
+
   function getMonthRows(day){
     const mKey = monthKey(getOpenDay().businessDate);
+    const closuresByDayId = new Map(loadClosures()
+      .filter(closure => closure && closure.dayId)
+      .map(closure => [closure.dayId, closure]));
     const map = new Map();
-    loadArchive().filter(r => r.businessDate && monthKey(r.businessDate) === mKey).forEach(r => {
-      const cur = map.get(r.product) || { product: r.product, qty: 0, total: 0 };
-      cur.qty += r.qty; cur.total += r.total;
-      map.set(r.product, cur);
-    });
-    day.items.filter(r => r.businessDate && monthKey(r.businessDate) === mKey).forEach(r => {
+    loadArchive().concat(day.items)
+      .filter(sale => getSalesReportingMonth(sale, closuresByDayId) === mKey).forEach(r => {
       const cur = map.get(r.product) || { product: r.product, qty: 0, total: 0 };
       cur.qty += r.qty; cur.total += r.total;
       map.set(r.product, cur);
@@ -1374,17 +1395,17 @@ window.VV = (function(){
 
   function getExpenseMonthRows(day){
     const mKey = monthKey(getOpenDay().businessDate);
+    const closuresByDayId = new Map(loadClosures()
+      .filter(closure => closure && closure.dayId)
+      .map(closure => [closure.dayId, closure]));
     const map = new Map();
-    loadExpenseArchive().filter(r => r.businessDate && monthKey(r.businessDate) === mKey).forEach(r => {
-      const cur = map.get(r.product) || { product: r.product, qty: 0, total: 0 };
-      cur.qty += r.qty; cur.total += r.total;
-      map.set(r.product, cur);
-    });
-    day.items.filter(r => r.businessDate && monthKey(r.businessDate) === mKey).forEach(r => {
-      const cur = map.get(r.product) || { product: r.product, qty: 0, total: 0 };
-      cur.qty += r.qty; cur.total += r.total;
-      map.set(r.product, cur);
-    });
+    loadExpenseArchive().concat(day.items)
+      .filter(expense => getExpenseReportingMonth(expense, closuresByDayId) === mKey)
+      .forEach(r => {
+        const cur = map.get(r.product) || { product: r.product, qty: 0, total: 0 };
+        cur.qty += r.qty; cur.total += r.total;
+        map.set(r.product, cur);
+      });
     return Array.from(map.values()).sort((a,b) => b.total - a.total);
   }
 
@@ -1470,6 +1491,10 @@ window.VV = (function(){
     }
     if(!Number.isFinite(date) || date <= 0) throw new TypeError("La fecha del aporte no es válida.");
     if(description.length > 500) throw new TypeError("La descripción no puede superar 500 caracteres.");
+    const activeShift = getOpenDay();
+    if(!activeShift.id || activeShift.id === "loading"){
+      throw new Error("No hay un turno abierto confirmado para asociar el aporte.");
+    }
     const now = new Date();
     const contribution = {
       id: typeof crypto !== "undefined" && crypto.randomUUID
@@ -1479,6 +1504,8 @@ window.VV = (function(){
       socioNombre: socio,
       monto: amount,
       fecha: date,
+      dayId: activeShift.id,
+      businessDate: activeShift.businessDate,
       descripcion: description,
       creadoEn: now.getTime(),
       descripcionEditadaEn: null,
@@ -1627,6 +1654,18 @@ window.VV = (function(){
       const savedCashClose = cashCloseSnapshot.exists ? cashCloseSnapshot.data() || {} : null;
       const daySales = state.vv_day_sales && Array.isArray(state.vv_day_sales.items)
         ? state.vv_day_sales.items.filter(item => item.dayId === dayId) : [];
+      const savedAmounts = savedCashClose && savedCashClose.amounts;
+      if(!savedAmounts || ["cash", "card", "sinpe"].some(key =>
+        !Number.isSafeInteger(Number(savedAmounts[key])) || Number(savedAmounts[key]) < 0
+      )){
+        throw new Error("Antes de cerrar el turno, guarda los importes de caja para ese turno.");
+      }
+      const savedAt = manualPaymentMillis(savedCashClose.savedAt);
+      const latestSaleAt = daySales.reduce((latest, sale) =>
+        Math.max(latest, Number(sale.ts) || Date.parse(sale.createdAt) || 0), 0);
+      if(latestSaleAt && savedAt < latestSaleAt){
+        throw new Error("Hay ventas posteriores al último guardado de caja. Actualiza la caja antes de cerrar.");
+      }
       const dayExpenses = state.vv_expense_day && Array.isArray(state.vv_expense_day.items)
         ? state.vv_expense_day.items.filter(item => item.dayId === dayId) : [];
       const sales = (state.vv_archive || []).filter(item => item.dayId === dayId).concat(daySales);
@@ -1824,6 +1863,107 @@ window.VV = (function(){
     };
   }
 
+  async function updateClosedCashCloseAmounts({ expectedShiftId, amounts }){
+    requireCloudReady();
+    if(!expectedShiftId) throw new TypeError("Selecciona el turno cerrado que quieres corregir.");
+    const normalizedAmounts = {
+      cash: Number(amounts && amounts.cash),
+      card: Number(amounts && amounts.card),
+      sinpe: Number(amounts && amounts.sinpe)
+    };
+    if(Object.values(normalizedAmounts).some(amount => !Number.isSafeInteger(amount) || amount < 0)){
+      throw new TypeError("Los montos de cierre deben ser enteros iguales o mayores que cero.");
+    }
+    const savedAt = firebase.firestore.Timestamp.fromMillis(Date.now());
+    const recordedBy = AUTH.currentUser();
+    const reference = cloudRef.collection(CASH_CLOSES).doc(expectedShiftId);
+    return transactCloud(async (state, transaction) => {
+      const closures = [...state.vv_closures];
+      const closureIndex = closures.findIndex(item => item.dayId === expectedShiftId);
+      if(closureIndex < 0 || !Number(closures[closureIndex].closedAt)){
+        throw new Error("El turno seleccionado no está cerrado o ya no existe.");
+      }
+      const closure = closures[closureIndex];
+      await transaction.get(reference);
+      const cashClose = {
+        amounts: normalizedAmounts,
+        savedAt: savedAt.toMillis(),
+        recordedBy
+      };
+      closures[closureIndex] = { ...closure, cashClose };
+      transaction.set(reference, {
+        shiftId: expectedShiftId,
+        businessDate: closure.businessDate,
+        shiftOpenedAt: firebase.firestore.Timestamp.fromMillis(Number(closure.openedAt)),
+        amounts: normalizedAmounts,
+        savedAt,
+        recordedBy,
+        closedAt: firebase.firestore.Timestamp.fromMillis(Number(closure.closedAt))
+      }, { merge: true });
+      return {
+        state: { ...state, vv_closures: closures },
+        result: {
+          shiftId: expectedShiftId,
+          businessDate: closure.businessDate,
+          shiftOpenedAt: Number(closure.openedAt) || 0,
+          amounts: normalizedAmounts,
+          savedAt: savedAt.toMillis(),
+          recordedBy
+        },
+        changed: true
+      };
+    });
+  }
+
+  async function removeOpenCashCloseAmounts({ expectedShiftId }){
+    requireCloudReady();
+    const currentShift = getOpenDay();
+    if(!expectedShiftId || expectedShiftId !== currentShift.id){
+      throw new Error("El turno cambió. Actualiza la pantalla antes de quitar la caja.");
+    }
+    const reference = cloudRef.collection(CASH_CLOSES).doc(expectedShiftId);
+    return transactCloud(async (state, transaction) => {
+      if(!state.vv_openDay || state.vv_openDay.id !== expectedShiftId
+        || (state.vv_closures || []).some(closure => closure.dayId === expectedShiftId)){
+        throw new Error("Solo se pueden quitar importes de caja del turno que sigue abierto.");
+      }
+      const snapshot = await transaction.get(reference);
+      if(snapshot.exists) transaction.delete(reference);
+      return {
+        state,
+        result: { shiftId: expectedShiftId, removed: snapshot.exists },
+        changed: false
+      };
+    });
+  }
+
+  async function removeClosedCashCloseAmounts({ expectedShiftId }){
+    requireCloudReady();
+    if(!expectedShiftId) throw new TypeError("Selecciona el turno cerrado que quieres corregir.");
+    const reference = cloudRef.collection(CASH_CLOSES).doc(expectedShiftId);
+    return transactCloud(async (state, transaction) => {
+      const closures = [...state.vv_closures];
+      const closureIndex = closures.findIndex(item => item.dayId === expectedShiftId);
+      if(closureIndex < 0 || !Number(closures[closureIndex].closedAt)){
+        throw new Error("El turno seleccionado no está cerrado o ya no existe.");
+      }
+      const closure = closures[closureIndex];
+      const closeSnapshot = await transaction.get(reference);
+      if(!closure.cashClose && !closeSnapshot.exists){
+        return { state, result: null, changed: false };
+      }
+      const closureWithoutCashClose = { ...closure };
+      delete closureWithoutCashClose.cashClose;
+      closures[closureIndex] = closureWithoutCashClose;
+      if(closeSnapshot.exists) transaction.delete(reference);
+      return {
+        state: { ...state, vv_closures: closures },
+        result: { shiftId: expectedShiftId },
+        changed: true
+      };
+    });
+  }
+
   async function addManualPaymentMethod(name){
     requireCloudReady();
     const methodName = String(name || "").trim();
@@ -1936,17 +2076,19 @@ window.VV = (function(){
     },
     getSupplies(){ return cloudRemoteExists && cloudState && Array.isArray(cloudState.vv_supplies) ? cloudState.vv_supplies : []; },
     todayKey, monthKey, getOpenDay,
-    loadDay, saveDay, loadArchive, saveArchive, archiveItems, getMonthRows, getOpenDaySales,
+    loadDay, saveDay, loadArchive, saveArchive, archiveItems, getMonthRows, getSalesReportingMonth, getOpenDaySales,
     getSalesPaymentTotals,
     nextInvoiceNumber, registerSale, getOpenOrders, saveOpenOrder, deleteOpenOrder,
     loadExpenseDay, saveExpenseDay, loadExpenseArchive, saveExpenseArchive,
-    archiveExpenseItems, getExpenseMonthRows, registerExpense, getOpenDayExpenses, loadClosures, closeOpenDay,
+    archiveExpenseItems, getExpenseMonthRows, getExpenseReportingMonth,
+    registerExpense, getOpenDayExpenses, loadClosures, closeOpenDay,
     loadInvestmentContributions, registerInvestmentContribution,
     editInvestmentContributionDescription, annulInvestmentContribution,
     retryInvestmentSync,
     subscribeManualPayments, addManualPaymentMethod, renameManualPaymentMethod,
     setManualPaymentMethodActive, registerManualPaymentEntry,
     subscribeCashCloseEntries, saveCashCloseAmounts,
+    removeOpenCashCloseAmounts, updateClosedCashCloseAmounts, removeClosedCashCloseAmounts,
     AUTH, initCloud, disposeCloud, retryCloud, resolveCloudConflict, retryPendingOperations,
     isCloudConfigured, isCloudReady, hasCloudSnapshot(){ return cloudRemoteExists && !!cloudState; }, getCloudStatus
   };

@@ -3,7 +3,7 @@
 ## Estructura
 - `index.html` — **Punto de venta**: catálogo por categorías, órdenes abiertas por mesa o cliente y cobro.
 - `gastos.html` — **Gastos**: registro de compras de insumos (precio siempre digitado a mano), con su propio reporte diario/mensual y exportación a PDF/Excel.
-- `ventas.html` — **Ventas y reportes**: tarjetas del día/mes, tabla diaria, consolidado mensual por producto, exportar PDF/Excel, cerrar día.
+- `ventas.html` — **Ventas y reportes**: resumen financiero, historial de ventas por turno, consolidado mensual por producto y exportación PDF/Excel.
 - `registros.html` — **Cierre de caja y turno**: caja de cierre e historial de registros por turno.
 - `store.js` — catálogo de productos, insumos y persistencia compartida por las pantallas.
 - `pos.js` / `gastos.js` / `ventas.js` / `registros.js` — lógica de cada pantalla.
@@ -27,6 +27,9 @@ En vez de abrir una ventana nueva (`window.open`) y escribirle el tiquete despu�
 - `localStorage` conserva una caché del último estado remoto y una cola de operaciones pendientes (`vv_pending_operations`). Un cobro o gasto solo se confirma en pantalla cuando la transacción remota se confirma. Si el resultado de una operación queda incierto, se conserva el carrito y puede reintentarse con el mismo identificador para evitar duplicados.
 - El catálogo y los insumos se leen de Firestore. Al iniciar, la aplicación sincroniza `vv_products` con el catálogo definido en `store.js`, así se reflejan cambios de precios, productos agregados y productos eliminados incluso si Firestore ya tenía un catálogo anterior. Si `vv_supplies` no existe en un documento ya creado, lo agrega de forma aditiva. La sincronización del catálogo solo modifica `vv_products`; no modifica ventas, gastos, cierres ni turnos existentes.
 - El cobro acepta efectivo, tarjeta, SINPE o pago combinado. En el combinado se distribuye el total entre dos o tres métodos y la suma debe coincidir exactamente con el total; el detalle se guarda en cada línea de la venta para que las cifras por método sean correctas en el resumen financiero, PDF y Excel. Las ventas anteriores no se modifican.
+- **Historial de ventas por turno** permite filtrar por turno y método de pago, consultar facturas, líneas de producto y el total por método, y ver el detalle con factura, hora, cantidad e importe. Las facturas y sus líneas se cuentan por separado; los pagos combinados se cuentan una sola vez por factura.
+- El **Histórico y consolidado mensual** conserva ventas archivadas de meses anteriores y permite elegir el mes a consultar y descargar su informe en PDF o Excel, con resumen y detalle por turno, consolidado por producto y total del mes. En el PDF, la caja de cierre aparece una sola vez debajo de las ventas de cada turno. Un turno cerrado se contabiliza en el mes de su cierre, aunque haya comenzado el último día del mes anterior; el detalle conserva las fechas reales de las ventas. El resumen financiero superior sigue mostrando únicamente el mes actual.
+- En el resumen mensual, los gastos y aportes asociados al turno también se suman en el mes de cierre. Sus fechas originales siguen visibles y no se agregan al detalle de ventas por turno. Los aportes nuevos quedan asociados al turno abierto al registrarse; los aportes históricos sin turno asociado se vinculan al cierre solo si su hora de creación coincide inequívocamente con un turno cerrado; de lo contrario conservan el mes de su fecha.
 
 ## Cómo funciona la pantalla de Gastos
 - Los gastos usan campos separados (`vv_expense_day` y `vv_expense_archive`) en el estado compartido de Firestore; no se mezclan con los registros de venta.
@@ -51,8 +54,8 @@ En "Ventas y reportes" ahora hay un panel **Resumen financiero** que resta los g
 - El formulario **Caja de cierre del turno** precarga efectivo, tarjeta y SINPE con los totales vendidos por método; los valores no se guardan automáticamente. Se pueden ajustar y guardar por separado, sin modificar ventas ni ganancias.
 - Si se registran ventas después del último guardado de caja, los campos vuelven a mostrar los totales actuales. Un ajuste de caja guardado después de la venta más reciente se conserva al volver a entrar.
 - **Guardar caja de cierre** guarda esos importes en `volcano_vibes/admin/cierres_caja`; actualiza la caja del turno seleccionado dentro del **Historial de registros** y los reportes PDF/Excel, pero no modifica las ventas ni la ganancia. El turno abierto aparece como preliminar hasta que se cierre.
-- **Cerrar turno** conserva el flujo habitual de cierre. Usa los últimos importes de caja guardados, si existen; no guarda automáticamente campos que se hayan editado sin guardar.
-- Al cerrar el turno, los importes guardados se copian al registro de cierre correspondiente. Los turnos cerrados sin importes guardados aparecen con CRC 0 en el PDF.
+- **Cerrar turno** requiere que la caja esté guardada para el turno actual y que no haya ventas posteriores a ese guardado. Así se evita cerrar con importes pendientes o asociar después la caja al turno nuevo.
+- En el historial se puede corregir o quitar la caja guardada de un turno cerrado seleccionado; también se pueden quitar importes guardados por error del turno abierto. Estas acciones actualizan únicamente la caja y nunca cambian las ventas.
 
 ## Inicio de sesión (usuario y contraseña)
 El login solo se pide una vez, al entrar por `index.html` (Punto de venta) — de ahí en adelante puedes moverte a Gastos y a Ventas y reportes sin que te lo vuelvan a pedir.

@@ -53,7 +53,7 @@
   <section class="panel manual-cash-close-panel">
     <div class="panel__head">
       <h2>Caja de cierre del turno</h2>
-      <p>Los montos se calculan inicialmente con las ventas del turno. Puedes ajustarlos; solo se guardan en la caja de cierre y no modifican las ventas.</p>
+      <p>Los montos se calculan inicialmente con las ventas del turno. Puedes ajustarlos; solo se guardan en la caja de cierre y no modifican las ventas. Guarda la caja antes de cerrar el turno.</p>
     </div>
     <form class="manual-form" id="cashCloseForm">
       <div class="manual-cash-close-grid">
@@ -73,6 +73,7 @@
       <div class="manual-cash-close-actions">
         <button type="submit" class="btn btn--charge" id="btnSaveCashClose">Guardar caja de cierre</button>
         <button type="button" class="btn btn--close-day" id="btnCierreDia">Cerrar turno</button>
+        <button type="button" class="btn" id="btnClearOpenCashClose" hidden>Quitar caja guardada de este turno</button>
       </div>
     </form>
     <p class="manual-form-hint" id="cashCloseStatus" role="status" aria-live="polite">Los montos calculados no se guardan automáticamente.</p>
@@ -93,6 +94,32 @@
         <select id="manualMethodFilter"><option value="">Todos los métodos</option></select>
       </div>
     </div>
+    <div class="manual-cash-close-correction">
+      <button type="button" class="btn" id="btnEditClosedCashClose" disabled>Corregir caja del turno seleccionado</button>
+    </div>
+    <form class="manual-form manual-cash-close-edit" id="closedCashCloseForm" hidden>
+      <strong id="closedCashCloseShiftLabel"></strong>
+      <div class="manual-cash-close-grid">
+        <div>
+          <label for="closedCashCloseCash">Efectivo (CRC)</label>
+          <input type="number" id="closedCashCloseCash" min="0" step="1" inputmode="numeric" required>
+        </div>
+        <div>
+          <label for="closedCashCloseCard">Tarjeta (CRC)</label>
+          <input type="number" id="closedCashCloseCard" min="0" step="1" inputmode="numeric" required>
+        </div>
+        <div>
+          <label for="closedCashCloseSinpe">SINPE (CRC)</label>
+          <input type="number" id="closedCashCloseSinpe" min="0" step="1" inputmode="numeric" required>
+        </div>
+      </div>
+      <div class="manual-cash-close-actions">
+        <button type="submit" class="btn btn--charge" id="btnSaveClosedCashClose">Guardar corrección</button>
+        <button type="button" class="btn btn--close-day" id="btnRemoveClosedCashClose">Quitar caja guardada</button>
+        <button type="button" class="btn" id="btnCancelClosedCashClose">Cancelar</button>
+      </div>
+      <p class="manual-form-hint">Esto solo modifica los importes de caja del turno seleccionado; no cambia sus ventas.</p>
+    </form>
     <p class="manual-form-hint" id="manualHistoryStatus" role="status" aria-live="polite" hidden></p>
     <div class="table-wrap manual-table-wrap">
       <table id="manualTotalsTable">
